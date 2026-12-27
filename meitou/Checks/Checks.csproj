@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Match MeitouClient. The checks patch and restore live methods. -->
+    <TieredCompilation>false</TieredCompilation>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../BuildSandbox/BuildSandbox.csproj" />
+    <ProjectReference Include="../SkyFortressLab/SkyFortressLab.csproj" />
+  </ItemGroup>
+</Project>

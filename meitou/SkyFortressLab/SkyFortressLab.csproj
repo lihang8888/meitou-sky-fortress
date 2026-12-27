@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><InternalsVisibleTo Include="Checks" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Armour.csv" LogicalName="SkyFortressLab.Armour.csv" /></ItemGroup>
+</Project>
