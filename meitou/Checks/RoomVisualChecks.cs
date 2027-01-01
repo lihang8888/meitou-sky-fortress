@@ -185,6 +185,23 @@ static class RoomVisualChecks
     {
         var snapshot=world.Snapshot;
         var site=snapshot.Buildings.Single(s=>s.Id==id);
+        var draws=new SiteDrawCache();
+        var firstEntry=draws.Prepare([site]).Single().Part;
+        var moved=site with {Position=site.Position+new Vector3(123,57,420),Complete=!site.Complete};
+        var match=draws.Prepare([site with {Carrier=null},moved]).Single();
+        if (match.Offset!=1 || match.Part!=firstEntry || firstEntry.Key!="deck/"+id || firstEntry.Room!="room/"+id)
+            throw new Exception("world motion or completion invalidated geometry");
+        var changed=moved with {CarriedAt=new(18,32,185),CarriedTurn=Quaternion.CreateFromAxisAngle(Vector3.UnitY,.85f)};
+        var edited=draws.Prepare([changed]).Single().Part;
+        if (edited==firstEntry || edited.Local!=Matrix4x4.CreateFromQuaternion(changed.CarriedTurn)*
+            Matrix4x4.CreateTranslation(changed.CarriedAt)) throw new Exception("stale local attachment");
+        var replacement=draws.Prepare([changed with {Record=ShipTown.Tap}]).Single().Part;
+        if (replacement==edited || replacement.Dial!="dial/"+id ||
+            draws.Prepare([changed with {Destroyed=true}]).Count!=0 ||
+            draws.Prepare([site]).Single().Part==firstEntry) throw new Exception("retired draw key");
+        draws.Clear();
+        if (draws.Prepare([site]).Single().Part==firstEntry) throw new Exception("cross-world render cache");
+        Console.WriteLine("PASS local draw cache, state-only change, move, remount, replace, retire and reload");
         var ship=snapshot.Extra<ShipView>()!;
         if (!ship.Houses.Contains(id)) throw new Exception("house unavailable before navigation");
         var game=typeof(ModMeshes).Assembly;
@@ -377,6 +394,14 @@ static class RoomVisualChecks
         if (Has("liner") || Has("services") || Has("bow") || !Has("landing/1") || Has("aftSpan/1") || Has("span/-1") || Has("side/1") ||
             !Has("floor") || !Has("room") || !Has("rails") || !Has("sideStop/-1"))
             throw new Exception("hold isolation "+string.Join(",",cache.Keys.Cast<object>().Take(6)));
+        cache.Clear();
+        rig.DrawHold(meshes,new Deck(ship.Position,Quaternion.Identity),ship with {Links=Access.None},
+            snapshot,true,new(0,500,400),Vector3.Zero);
+        if (Has("wall/1/375") || !Has("sill/1/375") || !Has("wall/1/-85"))
+            throw new Exception("cached baffle occlusion");
+        Draw(true,Access.None);
+        if (!Has("wall/1/375")) throw new Exception("baffle failed to return");
+        Console.WriteLine("PASS camera-dependent baffles on reused hold layout");
         Draw(true,Access.PortLadder|Access.StarboardDoor);
         if (!Has("aftSpan/1") || Has("aftSpan/-1") || !Has("span/-1") || !Has("access/-1") || Has("span/1")) throw new Exception("side ladder cut");
         Draw(false,Access.None);

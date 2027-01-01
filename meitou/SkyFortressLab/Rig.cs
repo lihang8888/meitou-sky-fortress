@@ -59,6 +59,9 @@ public sealed partial class Rig(string folder,Action<string>? report=null)
         ["Blanking"]="100186-SkyFortressLab.mod",["BowApron"]="100188-SkyFortressLab.mod"
     };
     readonly List<ModMesh> loose=[];
+    readonly Dictionary<int,string> railKeys=[];
+    internal int VisibleRails=>railKeys.Count;
+    internal int LooseRails {get;private set;}
     readonly Dictionary<string,string> fittingPaths=new(StringComparer.Ordinal);
     bool failed;
     readonly List<WorldLight> lights=[];
@@ -69,9 +72,11 @@ public sealed partial class Rig(string folder,Action<string>? report=null)
     void Part(string name,M pose)
     {
         if (!paths.TryGetValue(name,out var file))
+        {
             paths[name]=file=name.StartsWith("windmill",StringComparison.Ordinal)
                 ? Path.Combine(mill,name+".mesh") : Path.Combine(folder,"FBSky"+name+".mesh");
-        if (Fittings.TryGetValue("FBSky"+name,out var model)) fittingPaths[file]=model;
+            if (Fittings.TryGetValue("FBSky"+name,out var model)) fittingPaths[file]=model;
+        }
         meshes.Add(new(file,pose));
     }
     static M T(float x,float y,float z)=>M.CreateTranslation(x,y,z);
@@ -80,6 +85,7 @@ public sealed partial class Rig(string folder,Action<string>? report=null)
     public IReadOnlyList<ModMesh> Animate(Deck deck,ShipView s,float dt)
     {
         meshes.Clear();
+        railKeys.Clear();
         var parent=deck.Transform;
         clock=(clock+dt)%(MathF.Tau*10);
         float demand=s.Parked || s.Moor>0 || s.Fold>0 ? 0 : s.TurnDemand;
@@ -94,9 +100,12 @@ public sealed partial class Rig(string folder,Action<string>? report=null)
             if (!DeckPlacement.HiddenHigh(y)) Part("CampBrace",pose*parent);
         foreach(var (pieceAt,angle) in s.Sky.Patches)
             if (!DeckPlacement.HiddenHigh(pieceAt.Y)) Part("PatchPlate",M.CreateRotationY(angle)*M.CreateTranslation(pieceAt)*parent);
-        foreach(var (at,yaw,variant) in s.Sky.Rails)
+        foreach(var (at,yaw,variant,scale,key) in s.Sky.Rails)
             if (!DeckPlacement.HiddenHigh(at.Y))
-                Part(variant==0 ? "Fence0" : variant==1 ? "Fence1" : "Fence2",M.CreateRotationY(yaw)*M.CreateTranslation(at)*parent);
+            {
+                railKeys.Add(meshes.Count,key);
+                Part(variant==0 ? "Fence0" : variant==1 ? "Fence1" : "Fence2",S(scale,1,1)*M.CreateRotationY(yaw)*M.CreateTranslation(at)*parent);
+            }
         if ((s.Terraces&1)!=0) Part("Terrace",M.CreateRotationY(MathF.PI)*parent);
         if ((s.Terraces&2)!=0) Part("Terrace",parent);
         // First slide the root outboard. Raise the truss only once it
@@ -166,6 +175,14 @@ public sealed partial class Rig(string folder,Action<string>? report=null)
         return (new(.30f+.42f*pulse,.94f+.05f*pulse,1),meshes);
     }
 
+    static readonly string[] rotorKeys=Enumerable.Range(0,8).Select(i=>"rotor/"+i).ToArray();
+    static readonly string[] lampKeys=Enumerable.Range(0,64).Select(i=>"sky"+i).ToArray();
+    readonly List<string> fittingKeys=[];
+    string FittingKey(int slot)
+    {
+        if (slot==fittingKeys.Count) fittingKeys.Add("fitting/"+slot);
+        return fittingKeys[slot];
+    }
     public void Draw(ModMeshes output,Deck deck,ShipView s,WorldSnapshot snapshot,float dt,bool cut,Vector3 eye,Vector3 focus,float visualDt)
     {
         Animate(deck,s,dt);
@@ -174,23 +191,26 @@ public sealed partial class Rig(string folder,Action<string>? report=null)
         for(int i=0;i<Rotors.Length;i++)
         {
             bool blade=(i&1)!=0;
-            if (output.DrawBuilding("rotor/"+i,blade ? Blades : Hub,Rotors[i],null,Deck.Id)) continue;
+            if (output.DrawBuilding(rotorKeys[i],blade ? Blades : Hub,Rotors[i],null,Deck.Id)) continue;
             Part(blade ? "windmill03_blades_5" : "windmill03_head",Rotors[i]);
             if (!failed) report?.Invoke($"Rotor material binding failed for part {i}, using loose mesh.");
             failed=true;
         }
         loose.Clear();
+        LooseRails=0;
         int slot=0;
-        foreach(var mesh in meshes)
+        for(int i=0;i<meshes.Count;i++)
         {
+            var mesh=meshes[i];
             if (fittingPaths.TryGetValue(mesh.Mesh,out var record) &&
-                output.DrawBuilding("fitting/"+slot++,record,mesh.Transform,null,Deck.Id)) continue;
+                output.DrawBuilding(railKeys.TryGetValue(i,out var key) ? key : FittingKey(slot++),record,mesh.Transform,null,Deck.Id)) continue;
+            if (railKeys.ContainsKey(i)) LooseRails++;
             loose.Add(mesh);
         }
         if (loose.Count>0) output.Draw("airship-rig",loose,null,Deck.Id);
         if (!cut && Waypoint(s,eye,visualDt) is { } marker) output.Draw("destination",marker.Parts,marker.Tint);
         lights.Clear();
-        if (cut || s.OpenWindows.Any(row=>row!=0))
+        if (cut || s.OpenWindows.AsSpan().ContainsAnyExcept(0))
         {
             GalleryLamps(deck,s.Lights);
             if (!cut && s.Lights) WindowLamps(output,lights,deck,s.OpenWindows,deck.ToLocal(focus));
@@ -205,7 +225,7 @@ public sealed partial class Rig(string folder,Action<string>? report=null)
             var direction=Vector3.Transform(Vector3.Normalize(new Vector3(a,-1,b)),deck.Rotation);
             lights.Add(new WorldLight(deck.ToWorld(new(x,y,z)),new(1,.81f,.54f),1.5f,480,
                 WorldLightType.Spot,direction,.35f,.83f,1,WorldLightEffect.None,WorldLightRule.Night,
-                false,0,"sky"+lights.Count,"sky","sky"+lights.Count,true));
+                false,0,lampKeys[lights.Count],"sky",lampKeys[lights.Count],true));
         }
         if (!cut) for(int side=-1;side<=1;side+=2)
         {
@@ -224,13 +244,16 @@ public sealed partial class Rig(string folder,Action<string>? report=null)
                     new(1,.73f,.42f),1.15f,86,WorldLightType.Spot,-Vector3.UnitY,.55f,1.26f,1,
                     WorldLightEffect.None,WorldLightRule.WhenBuildingOn,false,0,key,"sky",key,true));
             }
-        if (!cut) foreach(var actor in snapshot.Characters)
+        if (!cut && s.PoweredGuns.Length!=0) for(int i=0;i<snapshot.Characters.Count;i++)
         {
-            if (actor.Turret is not { } gun || !s.PoweredGuns.Contains(gun.Key)) continue;
-            var site=snapshot.Buildings.FirstOrDefault(b=>b.Id==gun.Key);
-            if (site?.Carrier!=Deck.Id || !BallTurret.IsGun(site.Record) || !site.Complete || site.Destroyed) continue;
-            var mount=M.CreateFromQuaternion(site.CarriedTurn)*M.CreateTranslation(site.CarriedAt)*deck.Transform;
-            GunLights(output,lights,site.Id,site.Record,mount,gun.Angles);
+            if (snapshot.Characters[i].Turret is not { } gun || !s.PoweredGuns.Contains(gun.Key)) continue;
+            foreach(var (offset,part) in DrawCache.Prepare(snapshot.Buildings))
+            {
+                var site=snapshot.Buildings[offset];
+                if (site.Id!=gun.Key || site.Carrier!=Deck.Id || !BallTurret.IsGun(site.Record) || !site.Complete) continue;
+                GunLights(output,lights,site.Id,site.Record,part.Local*deck.Transform,gun.Angles);
+                break;
+            }
         }
         output.Lamps(lights);
     }

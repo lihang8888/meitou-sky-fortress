@@ -2,6 +2,7 @@
 using System.Numerics;
 using Meitou.Simulation;
 using Meitou.Simulation.Combat;
+using Meitou.Simulation.Movement;
 using Meitou.Simulation.Ai;
 using Meitou.Data.Gameplay.Ai;
 
@@ -12,22 +13,42 @@ internal static class DeckGunnery
     // 0.49.1 builds a horizontal facing once per manned turret choice.
     // Change only that input before the engine weighs its candidates.
     // This leaves the current-target bonus and other mods' filters intact.
-    internal static void Install(HarmonyLib.Harmony harmony)
+    internal static void Install(HarmonyLib.Harmony harmony,Action<string>? report=null)
     {
-        BallTurret.Install(harmony);
-        harmony.Patch(HarmonyLib.AccessTools.Method(typeof(TaskStart),nameof(TaskStart.Start)),
-            prefix:new HarmonyLib.HarmonyMethod(typeof(DeckGunnery),nameof(RespectWalk)));
+        void Try(string feature,Action apply)
+        {
+            try { apply(); }
+            catch (Exception ex) when (report!=null) { report($"Deck {feature} hook unavailable: {ex}"); }
+        }
+        Try("turn",()=>BallTurret.Install(harmony));
+        Try("walk",()=>harmony.Patch(HarmonyLib.AccessTools.Method(typeof(TaskStart),nameof(TaskStart.Start)),
+            prefix:new HarmonyLib.HarmonyMethod(typeof(DeckGunnery),nameof(RespectWalk))));
+        Try("power",()=>InstallPower(harmony));
+        Try("facing",()=>InstallFacing(harmony));
+        Try("shot",()=>
+        {
+            var fire=HarmonyLib.AccessTools.Method(typeof(CombatSystem),"FireTurret");
+            keyField??=fire.GetParameters()[1].ParameterType.GetField("Key") ?? throw new MissingFieldException("TurretState.Key");
+            harmony.Patch(fire,
+                postfix:new HarmonyLib.HarmonyMethod(typeof(DeckGunnery),nameof(Shot)));
+        });
+    }
+
+    static void InstallPower(HarmonyLib.Harmony harmony)
+    {
         var tick=HarmonyLib.AccessTools.Method(typeof(CombatSystem),"TickTurret");
         var state=tick.GetParameters()[1].ParameterType;
-        keyField=state.GetField("Key")!;
-        efficiency=state.GetField("Efficiency")!;
+        keyField=state.GetField("Key") ?? throw new MissingFieldException("TurretState.Key");
+        efficiency=state.GetField("Efficiency") ?? throw new MissingFieldException("TurretState.Efficiency");
         harmony.Patch(tick,prefix:new HarmonyLib.HarmonyMethod(typeof(DeckGunnery),nameof(Powered)));
+    }
+
+    static void InstallFacing(HarmonyLib.Harmony harmony)
+    {
         var choice=typeof(CombatSystem).GetNestedType("TurretChoice",System.Reflection.BindingFlags.NonPublic)!;
         var ctor=HarmonyLib.AccessTools.GetDeclaredConstructors(choice)
             .Single(c=>c.GetParameters().Any(p=>p.Name=="facing" && p.ParameterType==typeof(Vector3)));
         harmony.Patch(ctor,prefix:new HarmonyLib.HarmonyMethod(typeof(DeckGunnery),nameof(Depress)));
-        harmony.Patch(HarmonyLib.AccessTools.Method(typeof(CombatSystem),"FireTurret"),
-            postfix:new HarmonyLib.HarmonyMethod(typeof(DeckGunnery),nameof(Shot)));
     }
 
     // A real release, independent of aim changes and how many snapshots
@@ -45,9 +66,15 @@ internal static class DeckGunnery
     // Keep explicit player orders and emergency responses available.
     static bool RespectWalk(World world,int slot,in TaskRequest request,ref StartResult __result)
     {
-        if (request.Source==TaskSource.Order || request.Site is not { } site ||
-            world.Characters.Cold(slot)?.Aboard?.Carrier!=Deck.Id ||
-            world.SystemOf<Flight>()?.DefersWork(world.Characters.IdOf(slot),site,request.Source,request.Row)!=true) return true;
+        if (request.Source==TaskSource.Order || world.Characters.Cold(slot)?.Aboard?.Carrier!=Deck.Id ||
+            world.SystemOf<Flight>() is not { } flight) return true;
+        var id=world.Characters.IdOf(slot);
+        if (request.Site is { } site)
+        {
+            if (!flight.DefersWork(id,site,request.Source,request.Row)) return true;
+        }
+        else if (request.Source!=TaskSource.Job || request.Task is not (CharacterTask.Treat or CharacterTask.PickUp) ||
+            !flight.DefersContact(id,request.Target)) return true;
         __result=StartResult.Ordered;
         return false;
     }
@@ -80,10 +107,10 @@ internal static class DeckGunnery
 public sealed partial class Flight
 {
     internal bool DefersWork(CharacterId id,string site,TaskSource source,TaskType row) =>
-        crew.TryGetValue(id,out var r) && town.Has(site) &&
+        crew.TryGetValue(id,out var r) && (row==TaskType.FindBedAndPutIn && source!=TaskSource.Order && !r.WaitingPatient.IsNone || town.Has(site) &&
         (r.ManualWalk || r.MealSite!=null || r.Avoid==site || r.AvoidJob==site) &&
         (source==TaskSource.Job || source!=TaskSource.Order && town.GunSites.Contains(site) &&
-            row is TaskType.ManATurretPlayerJob or TaskType.UseTurret or TaskType.OperateMachinery);
+            row is TaskType.ManATurretPlayerJob or TaskType.UseTurret or TaskType.OperateMachinery));
 
     internal float Grant(string id)=>town.GunPower(id);
 

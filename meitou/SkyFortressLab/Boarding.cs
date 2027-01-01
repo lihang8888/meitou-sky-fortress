@@ -24,8 +24,9 @@ public sealed partial class Flight
         Report(w,text);
     }
 
-    static bool CanBoard(CharacterCold c)=>c is {IsPlayer:true,Aboard:null,ModHold:null,Animal:null} &&
-        c.InSomething==default && c.Carrying.IsNone && c.CarriedBy.IsNone && c.Medical?.Incapacitated!=true;
+    static bool CanBoard(World w,CharacterCold c)=>c is {IsPlayer:true,Aboard:null,ModHold:null,Animal:null} &&
+        c.InSomething==default && c.CarriedBy.IsNone && c.Medical?.Incapacitated!=true &&
+        (c.Carrying.IsNone || w.Characters.TryResolveNext(c.Carrying,out int body) && w.Characters.Cold(body) is {IsPlayer:true});
 
     internal static bool AtFoot(Vector3 p,Vector3 foot)
     {
@@ -39,7 +40,7 @@ public sealed partial class Flight
     {
         if (!active || !helm.Landed || !helm.Ramp || landing is not { } foot)
         { BoardingNotice(w,"请先停泊并放下船首舷梯。"); return; }
-        if (!w.Characters.TryResolveNext(who,out int i) || w.Characters.Cold(i) is not { } c || !CanBoard(c))
+        if (!w.Characters.TryResolveNext(who,out int i) || w.Characters.Cold(i) is not { } c || !CanBoard(w,c))
         { BoardingNotice(w,"请选择可自由行动的队员。"); return; }
         if (incoming.TryGetValue(who,out var current) && current.Foot==foot &&
             ReferenceEquals(current.Order,c.OrderQueue.Front))
@@ -72,7 +73,7 @@ public sealed partial class Flight
         foreach(var (id,request) in incoming)
         {
             finished.Add(id);
-            if (!w.Characters.TryResolveNext(id,out int slot) || w.Characters.Cold(slot) is not { } c || !CanBoard(c)) continue;
+            if (!w.Characters.TryResolveNext(id,out int slot) || w.Characters.Cold(slot) is not { } c || !CanBoard(w,c)) continue;
             var order=c.OrderQueue.Front;
             if (order!=null && !ReferenceEquals(order,request.Order)) continue;
             if (!helm.Landed || !helm.Ramp || landing!=request.Foot)

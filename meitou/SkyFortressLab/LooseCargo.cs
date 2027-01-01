@@ -26,10 +26,43 @@ internal sealed partial class ShipTown
         var at=pose.Local;
         if (site.Record==Hold.Door) return (Deck.Point(at.X,-760),null);
         if (Hold.Equipment(site.Record)) return (Hold.Console(at),null);
+        // A stair socket can sit in mid-air half a metre behind the lip.
+        // Return the materials to the supporting floor, not the deck below.
+        if (HighDeck.TypeOf(site.Record)!=null && Array.Find(Sky.Pieces,p=>p.Id==id) is { } piece)
+            return (Sky.ReclaimAt(piece,Sky),null);
         if (site.Container==null && Sky.Upper(at)) return (at,null);
         if (site.Container==null) return (Deck.Point(at.X,at.Z),null);
         if (CeilingFloor(w,site) is { } floor) at.Y=floor;
         return (at,site.Container);
+    }
+}
+
+internal sealed partial class HighDeck
+{
+    internal Piece? RemovedSupport(Vector3 point,HighDeck remaining)
+    {
+        foreach(var part in Built)
+        {
+            if (!part.Holds(point)) continue;
+            foreach(var current in remaining.Built) if (current.Id==part.Id) return null;
+            return part;
+        }
+        return null;
+    }
+
+    // Follow the original supports back through bare stairs. More than one
+    // site can disappear before the carrier publishes its next floor set.
+    internal Vector3 ReclaimAt(Piece part,HighDeck remaining)
+    {
+        for(int i=0;i<Pieces.Length && !part.Kind.Root;i++)
+        {
+            var parent=Array.Find(Built,p=>p.Joins(part));
+            if (parent==null) break;
+            if (!parent.Kind.Bare && Array.Exists(remaining.Built,p=>p.Id==parent.Id))
+                return part.At;
+            part=parent;
+        }
+        return part.Kind.Root ? part.At : Deck.Point(MathF.CopySign(510,part.At.X),Math.Clamp(part.At.Z,-120,120));
     }
 }
 
@@ -107,9 +140,14 @@ public sealed partial class Flight
         }
     }
 
-    void MoveLoose(World w,Deck deck)
+    // Only construction materials can follow a dismantled floor. Preserve
+    // the original ground item, including its ID, stack and ownership.
+    static bool Recoverable(Cargo c)=>c.Room==null && c.Item.Record=="42159-gamedata.base";
+
+    void MoveLoose(World w,Deck deck,HighDeck previousCamp)
     {
         if (loose.Count==0) return;
+        int recovered=0;
         cargoMoves.Clear();
         goneCargo.Clear();
         foreach(var (id,cargo) in loose)
@@ -117,6 +155,12 @@ public sealed partial class Flight
             var g=w.GroundItems.Find(id);
             if (g==null || !ReferenceEquals(g.Item,cargo.Item)) { goneCargo.Add(id); continue; }
             var p=cargo.Local;
+            if (previousCamp!=town.Sky && Recoverable(cargo) && Surface(p,null)==null &&
+                previousCamp.RemovedSupport(p,town.Sky) is { } lost)
+            {
+                p=Scatter(previousCamp.ReclaimAt(lost,town.Sky),null,recovered++);
+                loose[id]=cargo with {Local=p};
+            }
             if (cargo.Room!=null && !town.Has(cargo.Room))
             {
                 // A demolished house no longer supports its upstairs stock.
@@ -127,6 +171,7 @@ public sealed partial class Flight
             var rot=Quaternion.Normalize(deck.Rotation*cargo.Turn);
             if (pos!=g.Position || rot!=g.Rotation) cargoMoves.Add(new(id,pos,rot));
         }
+        if (recovered>0) log?.Invoke($"tick={w.Tick} high deck recovered material stacks={recovered}");
         foreach(int id in goneCargo) loose.Remove(id);
         if (cargoMoves.Count!=0) w.GroundItems.Move(CollectionsMarshal.AsSpan(cargoMoves));
     }
@@ -151,7 +196,7 @@ public sealed partial class Flight
             string record=b.ReadString();
             Vector3 p=new(b.ReadSingle(),b.ReadSingle(),b.ReadSingle());
             string room=b.ReadString();
-            if (!(p.LengthSquared()<1500000)) throw new InvalidDataException("Invalid ship cargo position");
+            if (!(HighDeck.SavedPosition(p) || p.LengthSquared()<1500000)) throw new InvalidDataException("Invalid ship cargo position");
             loadingCargo.Add(new(record,p,room=="" ? null : room));
         }
     }

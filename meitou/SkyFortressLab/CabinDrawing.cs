@@ -108,13 +108,13 @@ internal static class CabinDrawing
         return filtered;
     }
 
-    public static bool Draw(ModMeshes meshes,BuildingSnapshot site,Matrix4x4 pose,WorldSnapshot snapshot)
+    public static bool Draw(ModMeshes meshes,BuildingSnapshot site,Matrix4x4 pose,WorldSnapshot snapshot,string? key=null)
     {
         frame=snapshot;
         current=site.Id;
         try
         {
-            return meshes.DrawBuilding($"room/{site.Id}",site.Record,pose,null,Deck.Id,site.Id);
+            return meshes.DrawBuilding(key ?? $"room/{site.Id}",site.Record,pose,null,Deck.Id,site.Id);
         }
         finally { frame=null; current=null; }
     }

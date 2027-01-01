@@ -177,7 +177,7 @@ public sealed partial class Bridge
                     bool dry=motor.Fuel==0 && !motor.Burning;
                     string state=motor.Broken ? "故障" : !motor.On ? "停机" : dry ? "缺油" : $"出力 {motor.Output:0}";
                     Line(motor.Site==focusPlant ? "> "+name : name,new(state,Weight:1.25f,Ink:motor.Broken || motor.On && dry ? Warn : null),
-                        new($"余油 {motor.Fuel}"+(motor.Burning ? "+" : ""),Tip:"+ 表示另有一份正在消耗的燃料"),
+                        new($"余油 {motor.Fuel}/{ShipTown.Buffer}"+(motor.Burning ? "+" : ""),Tip:"+ 表示另有一份正在消耗的燃料"),
                         new(motor.Valve ? "分阀 开" : "分阀 关","valve:"+motor.Site,1,motor.Valve,motor.Valve ? "点击关闭分阀，停止给本机补油" : "点击开启分阀，总阀也开启时自动补油"),
                         new(motor.On ? "电源 开" : "电源 关","motor:"+motor.Site,1,motor.On,motor.On ? "点击停机，停止自动补油" : "点击启动轮机"));
                 }

@@ -33,6 +33,7 @@ internal static partial class DeckPlacement
     internal static void Install(Harmony harmony,Action<string> report)
     {
         log=report;
+        InstallSpans(harmony);
         harmony.Patch(Mode.GetMethod("SnapNodeType",BindingFlags.Static|BindingFlags.NonPublic)!,
             postfix:new HarmonyMethod(typeof(DeckPlacement),nameof(StationNodes)));
         harmony.Patch(Mode.GetMethod("AddFloorNodes",Instance)!,
@@ -50,7 +51,7 @@ internal static partial class DeckPlacement
 
     static void StationNodes(BuildingBuildData building,ref int? __result)
     {
-        if (HighDeck.TypeOf(building.Id) is { } k) __result=k.Node;
+        if (HighDeck.TypeOf(building.Id) is { } k) __result=k.Link ? SpanKit.First : k.Node;
         if (Hold.Node(building.Id) is { } node) __result=node;
         if (building.Id==Deck.Grate) __result=Deck.GrateNode;
         if (building.Id==Deck.Stair) __result=Deck.StairNode;

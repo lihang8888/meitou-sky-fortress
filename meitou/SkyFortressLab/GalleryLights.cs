@@ -40,6 +40,7 @@ public sealed partial class Rig
     internal const int WindowBudget=12;
     static readonly string[] windowKeys=Enumerable.Range(0,Deck.Columns*Deck.Rows)
         .Select(i=>"hold/window/"+i).ToArray();
+    static readonly string[] windowPlacements=Array.ConvertAll(windowKeys,key=>Deck.ModId+"/"+key);
     internal static void WindowLamps(ModMeshes output,List<WorldLight> lamps,Deck deck,
         int[] windows,Vector3 focus)
     {
@@ -76,7 +77,7 @@ public sealed partial class Rig
             lamps.Add(new WorldLight(deck.ToWorld(strip-new Vector3(0,1,1)),
                 (slot%Deck.Columns+slot/Deck.Columns)%5==0 ? new(.53f,.78f,.86f) : new(1,.62f,.28f),
                 2.15f,85,WorldLightType.Spot,direction,.48f,.88f,1,WorldLightEffect.None,
-                WorldLightRule.WhenBuildingOn,false,0,key,"sky",Deck.ModId+"/"+key,true));
+                WorldLightRule.WhenBuildingOn,false,0,key,"sky",windowPlacements[slot],true));
         }
     }
 

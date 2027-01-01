@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Numerics;
 using Meitou.Modding;
+using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Carriers;
 using Meitou.Simulation.Combat;
@@ -17,6 +18,9 @@ internal sealed partial class ShipTown(Action<string>? log)
         public bool Structural=>HighDeck.TypeOf(Record)!=null || House || Record is Deck.Stair or Hold.Ladder or Hold.Door or Hull;
         public CabinNavigation.Site Obstacle()=>new(Site.Id,Record,Pose.Local,Pose.Turn,House,Site.Container,Site.Floor,Half);
         public string Record=Site.Record;
+        public FarmClimate? Climate;
+        public Machine? Machine;
+        public Quaternion LastTurn,WorldTurn;
     }
     sealed record Saved(string Id,string Record,Vector3 Local,Quaternion Turn,Vector2 Half);
     readonly Dictionary<string,Mounted> sites = new(StringComparer.Ordinal);
@@ -51,7 +55,7 @@ internal sealed partial class ShipTown(Action<string>? log)
     void Changed(Mounted f,bool added)
     {
         if (f.Record==Deck.Grate) { windowsDirty=true; return; }
-        if (f.WalkThrough) return;
+        if (f.WalkThrough && !f.Structural) return;
         dirty=true;
         if (f.Structural) structural=true;
         else if (added) additions.Add(f.Obstacle());
@@ -156,74 +160,130 @@ internal sealed partial class ShipTown(Action<string>? log)
         // Farm beds and hanging lights occupy placement space without
         // changing the walk surface of their floor or the storey above.
         bool pass=building?.CeilingPlacement==true || data is {Farm:not null,InteriorFurniture:true};
+        machineRevision=-1;
         sites.Add(s.Id,new(s,s.Carried,half,gun,building?.HasInterior==true && s.Record!=Hull)
             {WalkThrough=pass,Record=s.Record,Shelter=HighDeck.Canopy(building?.Name)});
         // A move only changes the spatial version. Evict the construction
         // render batch when ownership of the geometry passes to the mod.
         w.Buildings.Changed();
         Changed(sites[s.Id],true);
-        log?.Invoke($"tick={w.Tick} town={Id} mount {s.Id} {s.Record} local={at} half={half} turn={turn} parent={s.Container} gun={gun}");
+        if (loading.Count==0 || Flight.Verbose)
+            log?.Invoke($"tick={w.Tick} town={Id} mount {s.Id} {s.Record} local={at} half={half} turn={turn} parent={s.Container} gun={gun}");
     }
 
     public void Prepare(World w)
     {
+        ResolveMachines(w);
         // Only the ship's workbenches need ordinary work-range checks.
         // Register doors on the carrier before LockSystem runs. Turrets
         // and chairs retain Meitou's dedicated stowed-site reach rules.
         foreach (var (id,f) in sites)
         {
             if (f.House || f.Site.Container!=null) f.Site.Stowed=true;
-            if (f.Site.Record==Hull || f.House || w.Machines.Find(id) is not { } m || f.Gun || m.Data.IsSeat) continue;
-            f.Site.Stowed=false;
+            if (f.Site.Record==Hull || f.House || f.Machine is not { } m || f.Gun || m.Data.IsSeat) continue;
+            // 0.59 retires carried, non-stowed fixtures during lock sync.
+            // Beds and cages own occupants even when the visual is unhidden
+            // at berth. Keep their fixture identities during simulation.
+            f.Site.Stowed=m.Data.Function is TownBuildings.BedFunction or TownBuildings.SkeletonBedFunction or TownBuildings.CageFunction;
         }
     }
 
-    public void Move(World w,Deck deck,bool parked,CabinNavigation? cabins)
+    static readonly Func<MachineRegistry,long>? MachineRevision=RegistryCounter();
+    static Func<MachineRegistry,long>? RegistryCounter()
+    {
+        var getter=typeof(MachineRegistry).GetProperty("Revision",System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public)?.GetMethod;
+        return getter?.ReturnType==typeof(long) && getter.GetParameters().Length==0
+            ? getter.CreateDelegate<Func<MachineRegistry,long>>() : null;
+    }
+    MachineRegistry? registry;
+    long machineRevision=-1,siteRevision=-1,nextAudit;
+
+    // Registry membership changes on add/remove/replacement, not movement
+    // or power use. Always resolve again if the host lacks the membership counter.
+    void ResolveMachines(World w)
+    {
+        long current=MachineRevision?.Invoke(w.Machines) ?? -1;
+        if (current>=0 && machineRevision==current && ReferenceEquals(registry,w.Machines)) return;
+        registry=w.Machines;
+        machineRevision=current;
+        foreach(var (id,f) in sites) f.Machine=w.Machines.Find(id);
+    }
+
+    void UpdateStatus(World w,Mounted f)
+    {
+        var s=f.Site;
+        bool standing=s.Complete && !s.Destroyed && !s.Hibernated;
+        // Plans reserve the same footprint as the finished furniture.
+        // Only structures create a new floor or connection upon completion.
+        bool inactive=s.Destroyed || s.Hibernated;
+        if (f.Record!=s.Record || inactive!=f.Inactive)
+        {
+            Changed(f,false);
+            f.Inactive=inactive;
+            f.Climate=null;
+            f.Record=s.Record;
+            f.WalkThrough=w.SystemOf<ConstructionSystem>()?.Data(s.Record)?.CeilingPlacement==true ||
+                w.SystemOf<ProductionSystem>()?.Data(s.Record) is {Farm:not null,InteriorFurniture:true};
+            Changed(f,!inactive);
+        }
+        if (standing!=f.Standing)
+        {
+            f.Standing=standing;
+            if (f.Structural || f.Record==Deck.Grate) Changed(f,standing);
+        }
+    }
+
+    public void Move(World w,Deck deck,bool parked,CabinNavigation? cabins)=>
+        Move(w,deck,parked,cabins,deck.Transform);
+
+    internal void Move(World w,Deck deck,bool parked,CabinNavigation? cabins,in Matrix4x4 transform)
     {
         Centre=deck.Position;
-        var combat=w.Systems.OfType<CombatSystem>().FirstOrDefault();
+        fertility.Clear();
+        var combat=w.SystemOf<CombatSystem>();
+        // BuildingRegistry.Move only changes spatial state. Revalidate IDs on
+        // structural edits and periodically; still observe direct edits to
+        // ownership and gameplay status on this very step.
+        bool audit=w.Tick>=nextAudit;
+        if (audit) { nextAudit=w.Tick+120; machineRevision=-1; }
+        bool checkSites=audit || siteRevision!=w.Buildings.Revision;
+        siteRevision=w.Buildings.Revision;
+        ResolveMachines(w);
         removed.Clear();
         foreach (var (id,f) in sites)
         {
             var s=f.Site;
-            if (!ReferenceEquals(w.Buildings.Find(id),s) || s.Carried!=f.Pose)
+            if (s.Carried!=f.Pose || checkSites && !ReferenceEquals(w.Buildings.Find(id),s))
             {
                 removed.Add(id);
                 continue;
             }
-            bool standing=s.Complete && !s.Destroyed && !s.Hibernated;
-            // Plans reserve the same footprint as the finished furniture.
-            // Only structures create a new floor or connection upon completion.
-            bool inactive=s.Destroyed || s.Hibernated;
-            if (f.Record!=s.Record || inactive!=f.Inactive)
-            {
-                Changed(f,false);
-                f.Inactive=inactive;
-                f.Record=s.Record;
-                f.WalkThrough=w.SystemOf<ConstructionSystem>()?.Data(s.Record)?.CeilingPlacement==true ||
-                    w.SystemOf<ProductionSystem>()?.Data(s.Record) is {Farm:not null,InteriorFurniture:true};
-                Changed(f,!inactive);
-            }
-            if (standing!=f.Standing)
-            {
-                f.Standing=standing;
-                if (f.Structural || f.Record==Deck.Grate) Changed(f,standing);
-            }
+            if (s.Record!=f.Record || f.Inactive!=(s.Destroyed || s.Hibernated) ||
+                f.Standing!=(s.Complete && !f.Inactive)) UpdateStatus(w,f);
+            bool standing=f.Standing;
             // At berth the client owns room cutaways, floor picking and
             // door animations. Drop the static overlay before moving.
             bool visible=cabins!=null && parked && standing && (f.House || s.Container!=null);
             s.Stowed=!visible;
             if (visible!=f.Visible) { f.Visible=visible; w.Buildings.Changed(); }
-            var pos=deck.ToWorld(f.Pose.Local);
-            var rot=Quaternion.Normalize(deck.Rotation*f.Pose.Turn);
+            var pos=Vector3.Transform(f.Pose.Local,transform);
+            if (f.LastTurn!=deck.Rotation)
+            {
+                f.LastTurn=deck.Rotation;
+                f.WorldTurn=Quaternion.Normalize(deck.Rotation*f.Pose.Turn);
+            }
+            var rot=f.WorldTurn;
             if (s.Position!=pos || s.Rotation!=rot)
             {
                 w.Buildings.Move(s,pos,rot);
                 w.Fixtures.RelocateBuilding(s);
             }
-            if (w.Machines.Find(id) is { } m)
+            if (f.Machine is { } m)
             {
                 if (m.Position!=pos) m.MoveTo(pos);
+                if (standing && m.Farm!=null && s.Owner==w.Player.Faction) RefreshFarm(w,f,m);
+                else f.Climate=null;
             }
             if (f.Gun && combat!=null)
             {
@@ -254,16 +314,28 @@ internal sealed partial class ShipTown(Action<string>? log)
         structural=false;
         var parts=sites.Values.Where(f=>!f.Inactive && HighDeck.TypeOf(f.Record)!=null)
             .Select(f=>HighDeck.Piece.Pose(f.Site.Id,HighDeck.TypeOf(f.Record)!,f.Pose.Local,f.Pose.Turn,f.Standing)).ToArray();
+        var previous=Sky;
         Sky=parts.Length==0 && Terraces==0 ? HighDeck.Empty : new(parts,
             [..sites.Values.Where(f=>!f.Inactive && !f.WalkThrough && f.Site.Container==null &&
                 f.Pose.Local.Y>=99 && HighDeck.TypeOf(f.Record)==null && f.Site.Record!=Hull &&
-                !f.Shelter)
+                !f.Shelter && HighDeck.BlocksWalk(f.Record))
             .Select(f=>new HighDeck.Obstacle(f.Pose.Local,f.Pose.Turn,f.Half))],Terraces);
+        if (!previous.Pieces.AsSpan().SequenceEqual(parts))
+        {
+            log?.Invoke($"tick={w.Tick} high deck built={Sky.Built.Length}/{parts.Length} rails={previous.Rails.Count}->{Sky.Rails.Count} levels={Sky.Levels.Length}");
+            if (previous.Pieces.Length!=0)
+                foreach(var p in parts)
+                    if (!previous.Pieces.Contains(p))
+                        log?.Invoke($"tick={w.Tick} high deck {p.Id} {p.Kind.Model} at={p.At} dir={p.Dir} complete={p.Complete}");
+        }
         bool Aerial(Mounted f)=>HighDeck.TypeOf(f.Record)!=null ||
             f.Site.Container==null && f.Pose.Local.Y>=99 && Sky.Upper(f.Pose.Local);
         cabins?.Request([..sites.Values.Where(f=>!Aerial(f) && !f.WalkThrough && !f.Inactive && (f.Standing || !f.Structural) &&
             f.Pose.Carrier==Deck.Id && f.Record is not (Hull or Hold.Ladder or Deck.Grate))
             .Select(f=>f.Obstacle())],Terraces);
+        // A reactivated walk mesh may have been idle through a lock change.
+        // Never retain a path that was checked against the old lock state.
+        if (cabins?.SyncLocks(w)==true) changed=null;
         Houses=[..sites.Values.Where(f=>f.House && f.Standing && f.Pose.Carrier==Deck.Id).Select(f=>f.Site.Id)];
         GunSites=[..sites.Values.Where(f=>f.Gun).Select(f=>f.Site.Id)];
         Access access=0;
@@ -401,7 +473,9 @@ internal sealed partial class ShipTown(Action<string>? log)
         {
             var entry=new Saved(b.ReadString(),b.ReadString(),new(b.ReadSingle(),b.ReadSingle(),b.ReadSingle()),
                 new(b.ReadSingle(),b.ReadSingle(),b.ReadSingle(),b.ReadSingle()),new(b.ReadSingle(),b.ReadSingle()));
-            if (!(entry.Local.LengthSquared()<1000000 && MathF.Abs(entry.Turn.LengthSquared()-1)<0.01f &&
+            // Far camp corners exceed the old sphere. Other sites keep
+            // their existing validation, including tall buildings on deck.
+            if (!((HighDeck.SavedPosition(entry.Local) || entry.Local.LengthSquared()<1000000) && MathF.Abs(entry.Turn.LengthSquared()-1)<0.01f &&
                 entry.Half.X>0 && entry.Half.Y>0 && entry.Half.LengthSquared()<200000))
                 throw new InvalidDataException("Invalid saved deck site");
             loading.Add(entry);
@@ -468,6 +542,7 @@ internal sealed partial class ShipTown(Action<string>? log)
             }
             Attach(w,s,at,turn,half);
         }
+        if (loading.Count>0) log?.Invoke($"tick={w.Tick} town={Id} restored sites={sites.Count} saved={loading.Count}");
         loading.Clear();
     }
 }

@@ -272,6 +272,7 @@ public sealed partial class Flight
             crew.Add(id,r);
             c.Aboard=r.Place;
         }
+        RestorePatients(w);
         pending.Clear(); transit.Clear();
         if (crew.Count==0 && !town.HasHull) Empty(w);
         if (!active) return;

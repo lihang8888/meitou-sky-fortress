@@ -39,8 +39,9 @@ public sealed class Preview : IMod
         CabinDrawing.Install(context.Harmony);
         try { DeckFoundations.Install(context.Harmony); }
         catch (Exception ex) { context.LogError($"Deck foundation clipping unavailable: {ex}"); }
-        try { DeckGunnery.Install(context.Harmony); }
-        catch (Exception ex) { context.LogError($"Using native turret scoring: {ex}"); }
+        try { Flight.InstallBeds(context.Harmony); }
+        catch (Exception ex) { context.LogError($"Deck bed hooks unavailable: {ex}"); }
+        DeckGunnery.Install(context.Harmony,message=>context.LogError(message));
         try { DeckArmour.Install(context.Harmony); }
         catch (Exception ex) { context.LogError($"Ship projectile armour unavailable: {ex}"); }
         try { DeckPlacement.Install(context.Harmony,message=>context.Log(message)); }
@@ -49,7 +50,9 @@ public sealed class Preview : IMod
         catch (Exception ex) { context.LogError($"Deck selection unavailable: {ex}"); }
         context.AddPlacementRule(new PlacementRule { Refuse = ShipTown.Refuse });
         BindControls(context);
-        var rig=new Rig(folder,message=>context.LogError(message));
+        HighDeck lastCamp=HighDeck.Empty;
+        int lastRoof=DeckPlacement.Roof;
+        var rig=new Rig(folder,message=>context.LogError(message)){DrawCache=siteDraws};
         var range=new ModMesh(Path.Combine(folder,"PipeRange.mesh"),Matrix4x4.Identity);
         var pointer=new WalkPointer(context.Log);
         var bridge=new Bridge(context.Enqueue,()=>context.Tick){ReadSession=pointer.Session,Art=Path.Combine(context.Folder,"Instruments")};
@@ -83,6 +86,7 @@ public sealed class Preview : IMod
                 lastTime=double.NaN;
                 poses.Clear();
                 knownGuns=null;
+                siteDraws.Clear();
             }
             DeckFoundations.Observe(frame.Snapshot);
             ShipMotion.Observe(frame.Snapshot.Extra<ShipView>());
@@ -112,10 +116,11 @@ public sealed class Preview : IMod
                             terminal.Record==ShipTown.Tap ? new(.15f,.9f,1) : new(1,.55f,.15f));
                     }
                 }
+                var transform=ship.Transform;
                 long hullStart=FlightTrace.Clock();
-                if (!bridge.Cutaway) Draw(context,ship.Transform,frame.Snapshot.Extra<ShipView>()?.OpenWindows);
+                if (!bridge.Cutaway) Draw(context,transform,frame.Snapshot.Extra<ShipView>()?.OpenWindows);
                 long siteStart=FlightTrace.Clock();
-                try { DrawSites(context,frame.Snapshot,frame.Alpha,ship.Transform,viewedFloor,shown,bridge.Cutaway); }
+                try { DrawSites(context,frame.Snapshot,frame.Alpha,transform,viewedFloor,shown,bridge.Cutaway); }
                 finally { ShipLighting.HideDeckLamps=false; }
                 if (frame.Snapshot.Extra<ShipView>() is { } view)
                 {
@@ -142,21 +147,30 @@ public sealed class Preview : IMod
                     lastTime=now;
                     long rigStart=FlightTrace.Clock();
                     rig.Draw(context.Meshes,ship,view,frame.Snapshot,elapsed,bridge.Cutaway,frame.CameraEye,frame.CameraTarget,frame.Paused ? 0 : (float)frame.Seconds);
+                    if (view.Sky!=lastCamp || lastRoof!=DeckPlacement.Roof)
+                    {
+                        if (lastRoof!=DeckPlacement.Roof || !lastCamp.Pieces.AsSpan().SequenceEqual(view.Sky.Pieces))
+                            context.Log($"tick={frame.Tick} high deck draw built={view.Sky.Built.Length}/{view.Sky.Pieces.Length} rails={rig.VisibleRails}/{view.Sky.Rails.Count} loose={rig.LooseRails} roof={DeckPlacement.Roof}");
+                        lastCamp=view.Sky;
+                        lastRoof=DeckPlacement.Roof;
+                    }
                     FlightTrace.Submit(frame.WorldNumber,frame.PreviousSnapshot,frame.Snapshot,frame.Alpha,
                         ship,hullStart,siteStart,rigStart,frame.Paused,bridge.Camera.Label);
                 }
                 return;
             }
             lastTime=double.NaN;
+            siteDraws.Clear();
             pointer.Follow(null);
             bridge.Update(frame,null);
         });
-        context.Log("Sky Fortress 0.22.11 ready. " + Usage);
+        context.Log("Sky Fortress 0.22.23 ready. " + Usage);
     }
 
     // Keep a single DrawTurret source both before and after a gunner
     // takes the controls. Switching to a site-bound building changes
     // Meitou's mesh cache key and discards the last pose.
+    readonly SiteDrawCache siteDraws=new();
     readonly Dictionary<string,float[]> poses=new();
     string[]? knownGuns;
     long lastFrameTick=-1;
@@ -165,34 +179,35 @@ public sealed class Preview : IMod
         var view=snapshot.Extra<ShipView>();
         var houses=view?.Houses ?? [];
         var guns=view?.GunSites ?? [];
-        if (snapshot.Tick<lastFrameTick) poses.Clear();
+        if (snapshot.Tick<lastFrameTick) { poses.Clear(); siteDraws.Clear(); }
         lastFrameTick=snapshot.Tick;
         if (!ReferenceEquals(knownGuns,guns))
         {
             foreach(var id in poses.Keys.Where(k=>!guns.Contains(k)).ToArray()) poses.Remove(id);
             knownGuns=guns;
         }
-        foreach(var actor in snapshot.Characters)
-            if (actor.Turret is {Angles:{ } angles} gun && guns.Contains(gun.Key)) poses[gun.Key]=angles;
-        foreach (var site in snapshot.Buildings)
+        if (guns.Length!=0)
+            for(int i=0;i<snapshot.Characters.Count;i++)
+                if (snapshot.Characters[i].Turret is {Angles:{ } angles} gun && guns.Contains(gun.Key)) poses[gun.Key]=angles;
+        foreach (var (offset,part) in siteDraws.Prepare(snapshot.Buildings))
         {
-            if (!Hold.Ours(site.Carrier) || !site.Stowed || site.Destroyed || site.Record==ShipTown.Hull) continue;
+            var site=snapshot.Buildings[offset];
+            if (!site.Stowed) continue;
             if (site.Parent is { } parent && houses.Contains(parent) &&
                 site.Floor>(shown?.GetValueOrDefault(parent,floor) ?? floor)) continue;
             if (view!=null && DeckSelection.Hidden(site,view.Sky)) continue;
-            var pose=Matrix4x4.CreateFromQuaternion(site.CarriedTurn) *
-                Matrix4x4.CreateTranslation(site.CarriedAt)*transform;
-            string key="deck/"+site.Id;
+            var pose=part.Local*transform;
+            string key=part.Key;
             if (site.Carrier==Hold.Id && !cut)
             {
                 // Non-interactive view through a grating. HiddenCarriers
                 // suppresses the actual selectable equipment upstairs.
-                if (site.Complete) context.Meshes.DrawBuilding("grate/"+site.Id,site.Record,pose);
+                if (site.Complete) context.Meshes.DrawBuilding(part.Grate,site.Record,pose);
                 continue;
             }
             ShipLighting.HideDeckLamps=cut && site.Carrier==Deck.Id;
             bool drawn=houses.Contains(site.Id)
-                ? CabinDrawing.Draw(context.Meshes,site,pose,snapshot)
+                ? CabinDrawing.Draw(context.Meshes,site,pose,snapshot,part.Room)
                 : guns.Contains(site.Id)
                 ? context.Meshes.DrawTurret(key,site.Record,pose,poses.GetValueOrDefault(site.Id) ?? [],Deck.Id)
                 : context.Meshes.DrawBuilding(key,site.Record,pose,null,site.Carrier.GetValueOrDefault(),site.Id);
@@ -200,7 +215,7 @@ public sealed class Preview : IMod
             {
                 float phase=view?.Spin(site.Id,snapshot.Tick-1d+alpha) ?? 0;
                 var rotor=BarrelDrive.Rotor(site.Record,pose,poses.GetValueOrDefault(site.Id),phase);
-                drawn=context.Meshes.DrawBuilding("rotor/"+site.Id,Rig.Fittings["BallRotor"],rotor,null,Deck.Id);
+                drawn=context.Meshes.DrawBuilding(part.Rotor,Rig.Fittings["BallRotor"],rotor,null,Deck.Id);
             }
             if (!drawn && !drawFailed)
             {

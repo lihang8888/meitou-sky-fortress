@@ -98,6 +98,7 @@ internal static class FlightTrace
     static Sample sample;
     static Deck ship,before;
     static CrewInfo[] crew=[],prior=[];
+    static CrewIndex? index,priorIndex;
     static long total,movement,people;
     static readonly History history=new();
     internal static void Install(Harmony harmony,Action<string> log)
@@ -160,26 +161,22 @@ internal static class FlightTrace
         sample.Alpha=alpha;sample.Speed=view.Speed;
         sample.Hull=Ms(sites-hull);sample.Sites=Ms(rig-sites);sample.Rig=Ms(Stopwatch.GetTimestamp()-rig);
         crew=view.Roster;prior=last.Roster;
+        index=view.Index;priorIndex=last.Index;
         ship=pose;before=new(last.Position,Quaternion.CreateFromAxisAngle(Vector3.UnitY,last.Yaw));
     }
 
     internal static void Scan(object host,Render render,Func<object,int,Row> get,CrewInfo[] now,CrewInfo[] old,
-        Deck deck,Deck prev,ref Sample value)
+        Deck deck,Deck prev,ref Sample value,CrewIndex? currentIndex=null,CrewIndex? previousIndex=null)
     {
         value.Update=render.Update;value.Pose=render.Pose;value.Draw=render.Draw;
         for(int i=0;i<render.Count;i++)
         {
             var row=get(host,i);
             if (row.Id is not { } id || row.OffScreen || row.Portrait) continue;
-            for(int j=0;j<now.Length;j++)
-            {
-                if (now[j].Id!=id) continue;
-                int k=j;
-                if (k>=old.Length || old[k].Id!=id)
-                    for(k=0;k<old.Length && old[k].Id!=id;k++) {}
-                if (k<old.Length) value.Compare(row,render.Stamp,old[k],now[j],deck,prev);
-                break;
-            }
+            int j=CrewIndex.Find(currentIndex,now,id);
+            if (j<0) continue;
+            int k=j<old.Length && old[j].Id==id ? j : CrewIndex.Find(previousIndex,old,id);
+            if (k>=0) value.Compare(row,render.Stamp,old[k],now[j],deck,prev);
         }
     }
 
@@ -207,7 +204,7 @@ internal static class FlightTrace
             // Multiple world updates (e.g. editing or loading) cannot be
             // unambiguously paired. Mark the frame instead of reusing data.
             if (sample.Updates==1 && renderer!=null)
-                Scan(renderer,info!(renderer),read!,crew,prior,ship,before,ref sample);
+                Scan(renderer,info!(renderer),read!,crew,prior,ship,before,ref sample,index,priorIndex);
             history.Push(sample,report!);
         }
         catch(Exception e)
@@ -215,7 +212,7 @@ internal static class FlightTrace
             enabled=false;
             report?.Invoke($"flight trace disabled: {e.GetType().Name} {e.Message}");
         }
-        finally { renderer=null;crew=prior=[];start=0; }
+        finally { renderer=null;crew=prior=[];index=priorIndex=null;start=0; }
     }
 
     internal sealed class History

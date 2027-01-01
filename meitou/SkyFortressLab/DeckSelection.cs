@@ -68,7 +68,7 @@ internal static class DeckSelection
 
     internal static bool Hidden(BuildingSnapshot site,HighDeck sky)=>
         DeckPlacement.Roof<HighDeck.Top && site.Carrier==Deck.Id &&
-        (HighDeck.TypeOf(site.Record) is { } k ? DeckPlacement.HiddenHigh(site.CarriedAt.Y+k.Rise) :
+        (HighDeck.TypeOf(site.Record) is { } k ? DeckPlacement.HiddenHigh(site.CarriedAt.Y+Math.Max(0,k.Rise)) :
          site.Parent==null && DeckPlacement.HiddenHigh(site.CarriedAt.Y) && sky.Upper(site.CarriedAt));
 
     // Keep genuine native hits on furniture and other mods' facilities
@@ -162,6 +162,20 @@ internal static class DeckSelection
         if (HighDeck.TypeOf(record) is { } k)
         {
             float lip=HighDeck.Inset+k.Run;
+            if (k.Link)
+            {
+                float shear=(float)k.Shift/k.Run;
+                p.X-=(p.Z-HighDeck.Inset)*shear;
+                d.X-=d.Z*shear;
+                // Select either actual handrail without filling the open air
+                // between them or extending the hit into the next floor.
+                float centre=p.X;
+                p.X=centre-14;
+                Panel(1.25f,HighDeck.Inset,lip,0,0,0,11);
+                p.X=centre+14;
+                Panel(1.25f,HighDeck.Inset,lip,0,0,0,11);
+                p.X=centre;
+            }
             if (k.Run>0) Panel(15,HighDeck.Inset,lip,0,k.Rise,-3,1);
             if (!k.Bare) Panel(k.Width*.5f,lip,lip+k.Length,k.Rise,k.Rise,-4,0,k.Octagon);
         }

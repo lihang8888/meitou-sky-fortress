@@ -20,7 +20,7 @@ internal sealed partial class ShipTown
         foreach(var (id,f) in sites)
         {
             if (f.Record!=OilInlet || f.Pose.Carrier!=Deck.Id || !Ready(f.Site) ||
-                w.Machines.Find(id) is not {Output:{ } queue} m || queue.Recipe.Item!=FuelItem) continue;
+                f.Machine is not {Output:{ } queue} m || queue.Recipe.Item!=FuelItem) continue;
             inlets++;
             bool online=!m.Broken && m.PowerOn && m.Demand>0 && m.Power>=.9999f;
             if (online) liveInlets++;
@@ -33,7 +33,7 @@ internal sealed partial class ShipTown
                 }
                 // Drain only real production outputs, never a storage box,
                 // generator input, cargo inventory or a second inlet.
-                if (!queue.Full && Room>0 && Source(w,f.Pose.Local) is { } stock)
+                if (!queue.Full && Room>0 && Source(f.Pose.Local) is { } stock)
                 {
                     stock.Count--;
                     queue.Count++;
@@ -45,14 +45,14 @@ internal sealed partial class ShipTown
         if (changed) w.Machines.Touch();
     }
 
-    OutputSlot? Source(World w,Vector3 at)
+    OutputSlot? Source(Vector3 at)
     {
         OutputSlot? best=null;
         foreach(var (id,f) in sites)
         {
             if (f.Record==OilInlet || f.Pose.Carrier!=Deck.Id || !Ready(f.Site) ||
                 Vector3.DistanceSquared(f.Pose.Local,at)>Radius*Radius ||
-                w.Machines.Find(id) is not {Broken:false,Closed:false,Output:{Count:>0} output} m ||
+                f.Machine is not {Broken:false,Closed:false,Output:{Count:>0} output} m ||
                 m.Data.IsStorage || output.Recipe.Item!=FuelItem) continue;
             if (best==null || output.Count>best.Count) best=output;
         }

@@ -49,7 +49,7 @@ internal sealed partial class ShipTown
         foreach(var (id,f) in sites)
         {
             if (f.Site.Record is not (Tap or Pump) || !Ready(f.Site) ||
-                w.Machines.Find(id) is not { Output:{ } stock } m || stock.Recipe.Item!=WaterItem) continue;
+                f.Machine is not { Output:{ } stock } m || stock.Recipe.Item!=WaterItem) continue;
             Water+=stock.Count;
             if (f.Site.Record==Pump)
             {
@@ -65,7 +65,7 @@ internal sealed partial class ShipTown
         bool changed=false;
         foreach(var (id,f) in sites)
         {
-            if (f.Pose.Carrier!=Deck.Id || !Ready(f.Site) || w.Machines.Find(id) is not {Broken:false} m ||
+            if (f.Pose.Carrier!=Deck.Id || !Ready(f.Site) || f.Machine is not {Broken:false} m ||
                 m.Craft is {Queue.Count:0}) continue;
             foreach(var slot in m.Inputs)
             {

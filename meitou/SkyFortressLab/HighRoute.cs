@@ -6,12 +6,16 @@ namespace SkyFortressLab;
 
 internal sealed partial class HighDeck
 {
+    // A sitting pillow or invisible sitting spot has no solid base.
+    // Their fallback placement boxes would seal a tightly furnished camp.
+    internal static bool BlocksWalk(string record)=>record is not ("5359-furniture_otto.mod" or "16851-gamedata.base");
+
     // A surface cell has all three coordinates. Coincident floors never
     // connect just because their projections touch.
     readonly HashSet<Vector3> cells=[];
     readonly Dictionary<Vector3,List<Vector3>> links=[];
     internal Vector3[] Gates=[];
-    void InitPaths()
+    void InitPaths(List<(Vector3 Tile,Vector3 Dir,Vector3 Side)> seams)
     {
         foreach(var p in Built)
         foreach(var tile in p.Tiles())
@@ -32,6 +36,17 @@ internal sealed partial class HighDeck
             if (!links.TryGetValue(b,out var r)) links[b]=r=[];
             l.Add(b); r.Add(a);
         }
+        // Opposite 1 m grids are staggered by 0.5 m here. Link only
+        // adjacent free cells across the shared half, in both directions.
+        foreach(var (tile,dir,side) in seams)
+        {
+            var a=tile+dir*10;
+            var b=tile+dir*20+side*5;
+            if (cells.Contains(a) && cells.Contains(b)) Join(a,b);
+            a+=side*10;
+            b+=side*10;
+            if (cells.Contains(a) && cells.Contains(b)) Join(a,b);
+        }
         Gates=[..Built.Where(p=>p.Kind.Root).Select(p=>p.At)];
         foreach(var p in Built)
         {
@@ -42,6 +57,61 @@ internal sealed partial class HighDeck
             if ((!p.Kind.Bare || Built.Any(next=>next.Flat(p.Lip+p.Dir*5))) &&
                 Nearest(p.Lip+p.Dir*5,9) is { } b) Join(p.Lip,b);
             Join(p.Foot,p.Lip);
+        }
+    }
+
+    // A gap can be repaired from either side. The ghost's original socket
+    // may be on the isolated floor. Prefer a work surface reachable from a
+    // deck gate, retaining the local option for a crew already on that floor.
+    void InitWorkSpots()
+    {
+        HashSet<Vector3>? reachable=null;
+        bool Connected(Vector3 p)
+        {
+            if (reachable==null)
+            {
+                reachable=new(Gates);
+                Queue<Vector3> open=new(Gates);
+                while(open.TryDequeue(out var v))
+                    foreach(var next in Adjacent(v)) if (reachable.Add(next)) open.Enqueue(next);
+            }
+            return Ends(p,9).Any(reachable.Contains);
+        }
+        foreach(var part in Pieces)
+        {
+            if (part.Kind.Root) { WorkSpots[part.Id]=part.At; continue; }
+            var parent=Array.Find(Built,p=>p!=part && p.Joins(part));
+            Vector3? spot=parent==null ? null : parent.Kind.Bare ? part.Foot : part.At;
+            if (!part.Complete)
+            {
+                foreach(var other in RepairEdges(part))
+                {
+                    if (spot.HasValue && Connected(spot.Value)) break;
+                    spot??=other;
+                    if (Connected(other)) { spot=other; break; }
+                }
+            }
+            if (spot is { } at) WorkSpots[part.Id]=at;
+        }
+    }
+
+    IEnumerable<Vector3> RepairEdges(Piece part)
+    {
+        if (part.Kind.Bare)
+        {
+            var far=part.Lip+part.Dir*Inset;
+            if (Built.Any(p=>p.Flat(far)) && Nearest(far,9) is { } end) yield return end;
+            else if (links.ContainsKey(part.Lip)) yield return part.Lip;
+            yield break;
+        }
+        foreach(var tile in part.Tiles())
+        foreach(var dir in axes)
+        {
+            var outside=tile+dir*20;
+            if (part.Flat(outside)) continue;
+            if (Nearest(outside,9) is { } cell && Vector3.Dot(cell-tile,dir)>=20) yield return cell;
+            var edge=tile+dir*15;
+            if (links.ContainsKey(edge)) yield return edge;
         }
     }
 
@@ -147,6 +217,7 @@ public sealed partial class Flight
                 var to=up ? b : r.Goal;
                 var leg=new Rider(r.Id,r.Saved,r.Home,from);
                 leg.Aim(to,up ? null : r.Work,up ? 0 : r.Reach);
+                if (!up) leg.Interacting=r.Interacting;
                 if (!DeckPath(w,leg,ladder:up)) continue;
                 r.RoomRoute=leg.RoomRoute;
                 r.Approach=leg.Approach;

@@ -379,6 +379,19 @@ static class HoldChecks
         Walk(new(-160,-48,5));
         Fill();
         Check(mtr.Inputs[0].Count==1,"fill at skid");
+        var slot=mtr.Inputs[0];
+        Check(slot.Recipe.Capacity==20 && slot.Recipe.Item==ShipTown.FuelItem && slot.Rate==1,"turbine recipe");
+        slot.Count=19;
+        fuel=items.Create(ShipTown.FuelItem)!;
+        Check(c.Inventory.Add(fuel),"second stack");
+        fuel.Quantity=3;
+        Fill();
+        Check(slot.Count==20 && slot.FillRoom==0 && fuel.Quantity==2,$"bulk fuel transfer overflow count={slot.Count} room={slot.FillRoom} held={fuel.Quantity} bag={c.Inventory.Items.Count}");
+        Fill();
+        Check(slot.Count==20 && fuel.Quantity==2,"full motor accepted fuel");
+        c.Inventory.Remove(fuel);
+        slot.Count=1;
+        Console.WriteLine("PASS native stack transfer 19+3 accepts one, rejects refills and closes auto-haul room");
         Walk(new(-160,-48,-295));
         Water();
         Check(water.Count==1 && w.Snapshot.Extra<ShipView>()!.Underway,"moving water pickup");
@@ -456,7 +469,7 @@ static class HoldChecks
         var testTank=new ShipTown(null);
         Check(testTank.Deposit(1999)==1999 && testTank.Deposit(4)==1 && testTank.Deposit(1)==0 &&
             testTank.Room==0,"depot overflow");
-        Check(mtr.Inputs[0].Recipe.Capacity>=ShipTown.Buffer,"motor buffer "+mtr.Inputs[0].Recipe.Capacity);
+        Check(mtr.Inputs[0].Recipe.Capacity==ShipTown.Buffer,"motor buffer "+mtr.Inputs[0].Recipe.Capacity);
         Console.WriteLine("PASS oil tank caps deposits at 2000 and local buffer fits native slots");
         pose=w.Snapshot.CarrierFloors[0];
         var flightDeck=new Deck(pose.Position,pose.Rotation);
@@ -505,6 +518,19 @@ static class HoldChecks
             Now().Energy.Motors[0] is {Valve:false},"wrong source state");
         Console.WriteLine("PASS engine selection highlights correct motor, dismiss, separate fuel and power switches");
 
+        int[] oldFuel=[500,398,20,20];
+        for(int i=0;i<4;i++)
+        {
+            var gen=generators[i];
+            gen.PowerOn=false;
+            gen.Inputs[0].Count=oldFuel[i];
+            gen.Inputs[0].Level=.5f;
+        }
+        w.RunTick();
+        Check(generators.All(m=>m.Inputs[0] is {Count:20,Level:.5f,FillRoom:0,Recipe.Capacity:20}) &&
+            Now().Energy.Motors.All(m=>m is {Fuel:20,Burning:true}) && Now().Energy.Oil==0,"legacy turbine fuel limit");
+        for(int i=0;i<4;i++) generators[i].PowerOn=i!=1;
+        Console.WriteLine("PASS old 500/398/20/20 fuel trimmed to 20 each with feed closed, burning levels and depot intact");
         var cell=w.Machines.Find(all[ShipTown.Battery].Id)!;
         foreach(var gen in generators) { gen.Inputs[0].Count=0; gen.Inputs[0].Level=0; }
         cell.Charge=cell.Store*.25f;

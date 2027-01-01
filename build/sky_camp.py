@@ -2,7 +2,7 @@
 from random import Random
 from math import cos, sin, pi
 from sky_hardware import (WOOD, TRIM, DARK, IRON, RUST, JADE, PLATE, RUBBER,
-                          LIGHT, STRIPE, IVORY, BRASS, GRILLE, box, beam, cyl)
+                          LIGHT, STRIPE, IVORY, BRASS, GRILLE, box, beam, cyl, quad)
 from sky_machinery import save, loom
 from sky_hold import collision
 
@@ -31,9 +31,9 @@ def steps(run,rise,bare=False):
     n=round(run/4)
     for j in range(n):
         z=5+(j+.5)*run/n
-        y=(j+1)*rise/n
+        y=(j+(1 if rise>0 else 0))*rise/n
         box(WOOD if j%5 else GRILLE,0,y-.72,z,30,1.44,run/n-.12)
-        box(TRIM if j%4 else STRIPE,0,y-.23,z-run/n/2,30,.52,.5)
+        box(TRIM if j%4 else STRIPE,0,y-.23,z-(1 if rise>0 else -1)*run/n/2,30,.52,.5)
     for side in (-1,1):
         x=side*14.7
         beam(IRON,(x,-2,5),(x,rise-2,5+run),2,3)
@@ -144,7 +144,60 @@ def deck(folder,name,w,d,run=0,y=0):
     save(folder,name)
 
 
+def link(folder,index,run,shift):
+    # One site and one mesh. Splice the girders and repeat short boards
+    # instead of rescaling the texture or widening the sockets on a skew.
+    def p(x,y,z):
+        return (x+z*shift/run,y,z+5)
+    bays=run//15
+    for i in range(3*bays):
+        z=i*5
+        m=(WOOD,PLATE,WOOD,GRILLE,WOOD,WOOD)[i%6]
+        def corners(y):
+            return [p(x,y,z+v) for x,v in [(-14.7,.08),(14.7,.08),(14.7,4.92),(-14.7,4.92)]]
+        a,b=corners(0),corners(-1.3)
+        quad(m,*a,(0,1,0))
+        quad(DARK,*b,(0,-1,0))
+        for j,d in enumerate([(0,0,-1),(1,0,0),(0,0,1),(-1,0,0)]):
+            k=(j+1)%4
+            quad(TRIM if i%3==0 else IRON,a[j],b[j],b[k],a[k],d)
+        for x in (-10,10):
+            box(BRASS,*p(x,.08,z+2.5),.67,.25,.7)
+    for j in range(bays+1):
+        z=j*15
+        beam(RUST,p(-15,-2,z),p(15,-2,z),1.6,2)
+        if j in (0,bays):
+            beam(STRIPE,p(-12,.17,z),p(12,.17,z),1.2,.34)
+        if j<bays:
+            s=1 if j%2 else -1
+            beam(IRON,p(-11*s,-3,z),p(11*s,-3,z+15),1.3,1.8)
+    for s in (-1,1):
+        x=s*14
+        for j in range(bays):
+            z=j*15
+            beam(IRON if j%2 else TRIM,p(x,-2.2,z),p(x,-2.2,z+15),2.2,3.2)
+            beam(DARK,p(x,-4,z),p(x,-4,z+15),2.5,.6)
+        for j in range(0,bays+1,2):
+            z=j*15
+            if j<bays:
+                end=min(run,z+30)
+                beam(TRIM,p(x,10,z),p(x,10,end),1.05)
+                beam(DARK,p(x,4,z),p(x,4,end),.6)
+                beam(IRON,p(x,1,z),p(x,9,end),.55)
+        for j in sorted(set(range(0,bays+1,2))|{bays}):
+            z=j*15
+            beam(IRON,p(x,-3,z),p(x,11,z),1.2)
+            box(RUST,*p(x,1,z),2.4,3.1,2.5)
+            if j in (0,bays):
+                box(LIGHT,*p(x,10.6,z),1.9,1.6,1.9)
+                box(DARK,*p(x,11.7,z),2.3,.6,2.3)
+    save(folder,f"SkyLink{index:02d}")
+
+
 def camp(folder):
+    for n in range(8):
+        for i,shift in enumerate((0,-15,15,-30,30)):
+            link(folder,n*5+i,15*(n+1),shift)
     collision(folder,'HighMount',8,1,8)
     railing(folder)
     # One salvaged boxed girder, along local Y. End shoes, twin uprights,
@@ -169,5 +222,6 @@ def camp(folder):
                  ('SkyLongSpan',30,120),('SkySteps',60,60,60,40),
                  ('SkyTallSteps',60,60,120,80),('SkyBroad',120,60),
                  ('SkyClimb',30,0,100,84),('SkyFlight',30,0,60,40),
-                 ('SkyStairway',30,0,120,80)]:
+                 ('SkyStairway',30,0,120,80),('SkyDescent',30,0,60,-40),
+                 ('SkyLongDescent',30,0,120,-80),('SkyLanding',30,30)]:
         deck(folder,*spec)

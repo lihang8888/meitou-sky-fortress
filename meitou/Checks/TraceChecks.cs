@@ -50,10 +50,20 @@ static class TraceChecks
             Set(entry,"State",state);
             live.SetValue(entry,i);
         }
+        var index=new CrewIndex(Array.ConvertAll(crew,r=>r.Id));
+        var reversed=crew.Reverse().ToArray();
+        var priorIndex=new CrewIndex(Array.ConvertAll(reversed,r=>r.Id));
+        if (index.Find(new(12,2))!=-1 || index.Find(new(77,1))!=-1 ||
+            index.Find(crew[12].Id)!=12 || priorIndex.Find(crew[12].Id)!=16)
+            throw new Exception("recycled crew identity or reordered manifest");
+        var reordered=new FlightTrace.Sample{Period=16,Tick=1,Alpha=.5f};
+        FlightTrace.Scan(host,bound.Info(host),bound.Read,crew,reversed,ship,prev,ref reordered,index,priorIndex);
+        if (reordered.Matched!=29 || reordered.Gap!=0) throw new Exception("indexed roster mismatch");
+        Console.WriteLine("PASS crew index ignores reused slots and matches reordered previous snapshot");
         FlightTrace.Sample Frame(int tick)
         {
             var s=new FlightTrace.Sample{Period=16,Tick=tick,Alpha=.5f};
-            FlightTrace.Scan(host,bound.Info(host),bound.Read,crew,crew,ship,prev,ref s);
+            FlightTrace.Scan(host,bound.Info(host),bound.Read,crew,crew,ship,prev,ref s,index,index);
             return s;
         }
         var clean=Frame(1);

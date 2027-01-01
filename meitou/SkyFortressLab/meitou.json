@@ -1,6 +1,6 @@
 {
   "id": "sky-fortress-lab",
-  "version": "0.22.11",
+  "version": "0.22.23",
   "apiVersion": 11,
   "assemblies": ["SkyFortressLab.dll"],
   "entry": "SkyFortressLab.Preview"

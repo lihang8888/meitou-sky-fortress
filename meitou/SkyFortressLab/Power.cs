@@ -31,6 +31,7 @@ internal sealed partial class ShipTown
     // consumes these grants and burns fuel through its usual input slots.
     public void Supply(World w, Helm helm)
     {
+        ResolveMachines(w);
         var p=Centre;
         var wind=w.Weather?.At(p.X,p.Z)?.WindSpeed ?? 10;
         float station=helm.Station && helm.Fold>=1 ? 2000*Math.Clamp(wind/10,0,1) : 0;
@@ -45,7 +46,7 @@ internal sealed partial class ShipTown
         powered.Clear();
         foreach(var (id,f) in sites)
         {
-            if (!f.Site.Complete || f.Site.Destroyed || f.Site.Hibernated || w.Machines.Find(id) is not { } m) continue;
+            if (!f.Site.Complete || f.Site.Destroyed || f.Site.Hibernated || f.Machine is not { } m) continue;
             if (f.Site.Record==Pump && m.Output!=null)
             {
                 // The external catchment is always exposed, even though

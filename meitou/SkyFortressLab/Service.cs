@@ -14,26 +14,56 @@ internal sealed record Errand(string Machine,string? Store,bool Water,Vector3 Re
 public sealed partial class Flight
 {
     long nextExitWarning;
+    string? lastCampWarning;
     internal bool MayRemove(World w,BuildSite site)
     {
         var at=site.Carried!.Local;
-        if (HighDeck.TypeOf(site.Record)!=null)
+        if (HighDeck.TypeOf(site.Record) is { } kind)
         {
-            var piece=town.Sky.Pieces.FirstOrDefault(p=>p.Id==site.Id);
-            if (piece==null) return false;
-            bool On(Vector3 p)=>piece.Holds(p);
-            bool taken=town.Sky.Pieces.Any(p=>p!=piece && piece.Joins(p)) ||
-                site.Complete && (crew.Values.Any(r=>On(r.Local) || On(r.Goal) || r.Stops.Any(On) || r.Steps.Any(On) ||
-                r.Errand!=null && On(r.Errand.Return)) || loose.Values.Any(c=>On(c.Local)) ||
-                incoming.Values.Any(i=>i.Destination is { } dest && On(dest) || i.Stops.Any(On)) ||
-                w.Buildings.All.Any(b=>b!=site && b.Carried is { } mount && mount.Carrier==Deck.Id &&
-                    !b.Destroyed && (On(mount.Local) || town.CrossesPiece(b.Id,piece))));
-            if (taken && w.Tick>=nextExitWarning)
+            bool Block(string reason,string detail)
             {
-                Report(w,"高架上仍有人、物品、路线或相连的建筑，请从外向内拆除。");
-                nextExitWarning=w.Tick+90;
+                if (site.Id!=lastCampWarning || w.Tick>=nextExitWarning)
+                {
+                    lastCampWarning=site.Id;
+                    Report(w,$"{kind.Name}暂不能拆除，{reason}");
+                    log?.Invoke($"tick={w.Tick} high deck removal blocked site={site.Id} at={at} {detail}");
+                    nextExitWarning=w.Tick+90;
+                }
+                return false;
             }
-            return !taken;
+            var piece=town.Sky.Pieces.FirstOrDefault(p=>p.Id==site.Id);
+            if (piece==null) return Block("请等待高架布局更新。","missing layout");
+            // A socket is only the construction origin of a neighbouring
+            // structure. It does not imply ownership or a removal order.
+            if (!site.Complete) return true;
+            bool On(Vector3 p)=>piece.Holds(p) &&
+                !(piece.Kind.Root && Math.Abs(p.Y-16)<.1f && Deck.Inside(p.X,p.Z)) &&
+                !Array.Exists(town.Sky.Built,other=>other!=piece && other.Holds(p));
+            foreach(var r in crew.Values)
+            {
+                bool here=On(r.Local);
+                if (!here && !On(r.Goal) && !r.Stops.Any(On) &&
+                    !(r.Errand is { } job && On(job.Return))) continue;
+                var name=w.Characters.Cold(r.Id.Slot)?.Name;
+                if (string.IsNullOrWhiteSpace(name)) name=$"队员 #{r.Id.Slot}";
+                return Block(here ? $"请先移走「{name}」。" : $"「{name}」的路线经过这里，请先改道。",
+                    $"crew={r.Id} local={r.Local} goal={r.Goal}");
+            }
+            foreach(var c in loose.Values)
+                if (!Recoverable(c) && On(c.Local)) return Block("请先捡起平台上的掉落物。",$"item={c.Item.Record} at={c.Local}");
+            foreach(var (id,i) in incoming)
+                if (i.Destination is { } dest && On(dest) || i.Stops.Any(On))
+                    return Block("有队员正前往这里，请先取消移动命令。",$"incoming={id}");
+            foreach(var b in w.Buildings.All)
+            {
+                if (b==site || b.Destroyed || HighDeck.TypeOf(b.Record)!=null ||
+                    b.Carried is not { } mount || mount.Carrier!=Deck.Id ||
+                    !(On(mount.Local) || town.CrossesPiece(b.Id,piece))) continue;
+                var name=w.SystemOf<ConstructionSystem>()?.Data(b.Record)?.Name ?? b.Record;
+                return Block($"请先{(b.Complete ? "移走" : "取消")}占用此处的「{name}」。",
+                    $"building={b.Id} record={b.Record} local={mount.Local}");
+            }
+            return true;
         }
         bool last=site.Record!=Hold.Ladder && !w.Buildings.All.Any(b=>b!=site && town.Has(b.Id) &&
             (b.Record is Deck.Stair or Hold.Door) && b.Complete && !b.Destroyed && !b.Hibernated && !b.Dismantling);
@@ -68,11 +98,13 @@ public sealed partial class Flight
             c.Medical?.Incapacitated==true || c.ModHold!=null) return;
         var type=order.Water ? ShipTown.Pump : ShipTown.Engine;
         if (order.Depot && (order.Water || town.Room==0)) { Report(w,"油库已满。"); return; }
+        int Reserved(string site)=>crew.Values.Count(worker=>worker!=r && worker.Errand?.Machine==site);
         var target=order.Depot ? null : w.Buildings.All.Where(s=>(s.Record==type && s.Carried?.Carrier==Hold.Id ||
             order.Water && s.Record==ShipTown.Tap && s.Carried?.Carrier==Deck.Id) && s.Complete &&
             !s.Destroyed && !s.Hibernated && !s.Dismantling && town.Has(s.Id) && w.Machines.Find(s.Id) is { } m &&
-            (order.Water ? m.Output?.Count>0 : m.Inputs.Length>0 && m.Inputs[0].Count<m.Inputs[0].Recipe.Capacity))
-            .OrderBy(s=>order.Water ? (s.Record==ShipTown.Tap ? 0 : 1) : w.Machines.Find(s.Id)!.Inputs[0].Count+crew.Values.Count(worker=>worker.Errand?.Machine==s.Id))
+            (order.Water ? m.Output?.Count>0 : m.Inputs.Length>0 &&
+                m.Inputs[0].Count+Reserved(s.Id)<ShipTown.FuelLimit(m.Inputs[0])))
+            .OrderBy(s=>order.Water ? (s.Record==ShipTown.Tap ? 0 : 1) : w.Machines.Find(s.Id)!.Inputs[0].Count+Reserved(s.Id))
             .ThenBy(s=>Vector3.DistanceSquared(s.Carried!.Local,r.Local)).FirstOrDefault();
         if (!order.Depot && target==null) { Report(w,order.Water ? "终端和机舱暂无可取的水。" : "没有需要燃料的机舱轮机。"); return; }
         BuildSite? store=null;
@@ -113,6 +145,13 @@ public sealed partial class Flight
         if (leg.Machine!=Depot && (!town.Has(leg.Machine) ||
             site is not { Complete:true,Destroyed:false,Carried:{ } mount } ||
             mount.Carrier!=(site.Record==ShipTown.Tap ? Deck.Id : Hold.Id))) return;
+        if (!leg.Water && leg.Machine!=Depot && (w.Machines.Find(leg.Machine) is not {Inputs.Length:>0} motor ||
+            motor.Inputs[0].Count>=ShipTown.FuelLimit(motor.Inputs[0])))
+        {
+            Report(w,"轮机已满或不可用，取消本次补油。");
+            r.Aim(leg.Return,manual:true);
+            return;
+        }
         if (leg.Store is { } store)
         {
             if (!town.Has(store) || w.Machines.Find(store) is not {Closed:false,Storage:{ } source}) return;

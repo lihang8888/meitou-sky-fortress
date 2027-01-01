@@ -85,7 +85,13 @@ internal static class CrewAccess
     static bool SameLevel(BuildSite site,Vector3 at)=>Math.Abs(at.Y-site.Position.Y)<=12;
     static bool BuildAtPanel(World world,int slot,in CharacterHot n,(Vector3 At,BuildSite? Site,float Reach) goal,ref bool __result)
     {
-        if (goal.Site is not { } site || site.Carried?.Carrier!=Hold.Id || !Hold.Equipment(site.Record)) return true;
+        if (goal.Site is not { } site) return true;
+        if (site.Carried?.Carrier==Deck.Id && HighDeck.TypeOf(site.Record)!=null)
+        {
+            __result=OnShip(world.Characters.Cold(slot)) && world.SystemOf<Flight>()?.AtCamp(site,n.Position)==true;
+            return false;
+        }
+        if (site.Carried?.Carrier!=Hold.Id || !Hold.Equipment(site.Record)) return true;
         __result=OnShip(world.Characters.Cold(slot)) && AtPanel(site,n.Position);
         return false;
     }
@@ -157,7 +163,7 @@ internal static class CrewAccess
         if (!aboard && !deck) return true;
         if (deck && HighDeck.TypeOf(site.Record)!=null)
         {
-            __result=aboard && SameLevel(site,n.Position) && world.SystemOf<Flight>()?.AtCamp(site,n.Position)==true;
+            __result=aboard && world.SystemOf<Flight>()?.AtCamp(site,n.Position)==true;
             return false;
         }
         float floor=site.Position.Y;

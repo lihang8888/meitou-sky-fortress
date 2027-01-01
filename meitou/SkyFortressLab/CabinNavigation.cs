@@ -56,35 +56,89 @@ internal sealed class CabinNavigation(GameInstall install,GameDatabase db,Action
     Task<(Result Map,long Started,long Finished)>? building;
     Site[]? pending;
     Site[] layout=[];
-    Result? map;
+    Result? map,previous;
+    Site[]? baking;
+    int bakingMask,quietPolls,waitingPolls;
+    // An obsolete worker may still be finishing. A restored map is usable
+    // immediately and must not suppress rescue or work recovery.
+    bool AwaitingBake=>baking!=null && bakingMask==terraces &&
+        ReferenceEquals(baking,layout);
+    internal int ReuseCount {get;private set;}
     public Room[] Rooms=>map?.Rooms ?? [];
-    internal bool Busy=>building!=null;
+    internal bool Busy=>pending!=null || AwaitingBake;
     public bool Ready=>map!=null;
     float[] stairs=[];
     int terraces;
-    Site[] barriers=[];
+    Site[] barriers=[],houses=[];
     long queued;
     internal int BakeCount {get;private set;}
+    static bool Same(Result? result,Site[] sites,int mask)=>
+        result!=null && result.Terraces==mask && result.Sites.AsSpan().SequenceEqual(sites);
+
+    void Use(Result ready)
+    {
+        EndRoutes();
+        if (map!=null && !ReferenceEquals(map,ready)) previous=map;
+        else if (ReferenceEquals(previous,ready)) previous=null;
+        map=ready;
+        houses=Array.FindAll(ready.Sites,s=>s.House);
+        barriers=[];
+        pending=null;
+        waitingPolls=quietPolls=0;
+    }
+
     public void Request(Site[] sites,int mask=0)
     {
-        if (terraces==mask && layout.SequenceEqual(sites)) return;
+        if (terraces==mask && layout.AsSpan().SequenceEqual(sites)) return;
+        EndRoutes();
         terraces=mask;
         layout=sites;
+        quietPolls=0;
         stairs=[..sites.Where(s=>s.Record==Deck.Stair).Select(s=>s.At.X)];
-        // A worker can still use the previous map while fitting out a room.
-        // A removed stair or changed building invalidates that map at once.
+        // Only one previous layout, owned by this world. Local pose, floor,
+        // parent, mesh ID, exact extents, order and terrace mask must match.
+        var cached=Same(map,sites,mask) ? map : Same(previous,sites,mask) ? previous : null;
+        if (cached!=null)
+        {
+            Use(cached);
+            ReuseCount++;
+            return;
+        }
         if (map!=null && (map.Terraces!=mask ||
-            !sites.Where(s=>s.House).SequenceEqual(map.Sites.Where(s=>s.House)) ||
-            map.Sites.Any(s=>s.Record==Deck.Stair && !sites.Contains(s)))) map=null;
+            !sites.Where(s=>s.House).SequenceEqual(houses) ||
+            map.Sites.Any(s=>s.Record==Deck.Stair && !sites.Contains(s))))
+        {
+            previous=map;
+            map=null;
+            houses=[];
+        }
         barriers=map==null ? [] : [..sites.Except(map.Sites).Where(s=>!s.Structural)];
-        pending=sites.Any(s=>s.House) && !(map?.Sites.SequenceEqual(sites) ?? false) ? sites : null;
-        Start();
+        if (!sites.Any(s=>s.House))
+        {
+            pending=null;
+            waitingPolls=0;
+            return;
+        }
+        if (baking!=null && bakingMask==mask && baking.AsSpan().SequenceEqual(sites))
+        {
+            layout=baking;
+            pending=null;
+            waitingPolls=0;
+            return;
+        }
+        pending=sites;
+        // Start immediately when there is no usable floor. While furnishing
+        // an existing floor the new barriers already protect every route.
+        if (map==null) Start();
     }
     void Start()
     {
         if (building!=null || pending==null) return;
         var batch=pending;
         int mask=terraces;
+        baking=batch;
+        bakingMask=mask;
+        waitingPolls=quietPolls=0;
         pending=null;
         BakeCount++;
         queued=Stopwatch.GetTimestamp();
@@ -98,26 +152,39 @@ internal sealed class CabinNavigation(GameInstall install,GameDatabase db,Action
     }
     public bool Poll()
     {
-        if (building is not {IsCompleted:true} done) return false;
-        building=null;
-        if (done.IsCompletedSuccessfully && ReferenceEquals(done.Result.Map.Sites,layout))
+        if (pending!=null)
         {
-            var (ready,start,end)=done.Result;
-            long now=Stopwatch.GetTimestamp();
-            map=ready;
-            barriers=[];
-            static double Ms(long a,long b)=>Stopwatch.GetElapsedTime(a,b).TotalMilliseconds;
-            log?.Invoke($"cabin navigation ready rooms={Rooms.Length} polygons={map.Polygons} ms={Ms(queued,now):F0} queueMs={Ms(queued,start):F1} bakeMs={Ms(start,end):F1} pollWaitMs={Ms(end,now):F1}");
-            return true;
+            quietPolls++;
+            waitingPolls++;
         }
-        if (done.Exception!=null) log?.Invoke($"cabin navigation failed: {done.Exception.GetBaseException()}");
-        Start();
-        return done.Exception!=null && building==null;
+        bool failed=false;
+        if (building is {IsCompleted:true} done)
+        {
+            bool wanted=AwaitingBake;
+            building=null;
+            baking=null;
+            if (done.IsCompletedSuccessfully && wanted)
+            {
+                var (ready,start,end)=done.Result;
+                long now=Stopwatch.GetTimestamp();
+                Use(ready);
+                static double Ms(long a,long b)=>Stopwatch.GetElapsedTime(a,b).TotalMilliseconds;
+                log?.Invoke($"cabin navigation ready rooms={Rooms.Length} polygons={map!.Polygons} ms={Ms(queued,now):F0} queueMs={Ms(queued,start):F1} bakeMs={Ms(start,end):F1} pollWaitMs={Ms(end,now):F1}");
+                return true;
+            }
+            if (done.Exception!=null)
+            {
+                log?.Invoke($"cabin navigation failed: {done.Exception.GetBaseException()}");
+                failed=wanted;
+            }
+        }
+        if (pending!=null && (map==null || quietPolls>=3 || waitingPolls>=9)) Start();
+        return failed;
     }
 
     // Load only the suspect house's collision, without waiting for the
     // asynchronous navigation build. The worker owns a separate reader.
-    InteriorCollisions? recoveryShapes;
+    InteriorCollisions? recoveryShapes,bakeShapes;
     internal InteriorVolume? RecoveryVolume(Site site)
     {
         if (db.Find(site.Record) is not { } record) return null;
@@ -135,7 +202,8 @@ internal sealed class CabinNavigation(GameInstall install,GameDatabase db,Action
 
     Result Bake(Site[] sites,int mask)
     {
-        var collisions=new InteriorCollisions(install);
+        // Only one worker at a time, never shared with simulation recovery.
+        var collisions=bakeShapes??=new InteriorCollisions(install);
         var rooms=new List<Room>();
         using var nav=new NavSystem(install,db,new WorldLevelData(),(_,_)=>3500,
             new NavBuildSettings {Threads=2},new NavMeshCache(Path.Combine(Path.GetTempPath(),"SkyFortressLab","nav-v1")));
@@ -243,10 +311,17 @@ internal sealed class CabinNavigation(GameInstall install,GameDatabase db,Action
         int old=doors.Version;
         foreach(var room in map.Rooms)
             doors.Set(room.Id,world.Fixtures.OfBuilding(room.Id).Any(f=>f.Kind==FixtureKind.Door && Locked(f)));
-        return old!=doors.Version;
+        if (old==doors.Version) return false;
+        EndRoutes();
+        return true;
     }
 
-    public bool Supported(Vector3 local)=>Rooms.Any(r=>r.Supports(local+Offset));
+    public bool Supported(Vector3 local)
+    {
+        var point=local+Offset;
+        foreach(var room in Rooms) if (room.Supports(point)) return true;
+        return false;
+    }
 
     // Keep a group on the same floor. Follow the slope under each offset
     // and regroup at the clicked point if an offset runs off the landing.
@@ -279,18 +354,70 @@ internal sealed class CabinNavigation(GameInstall install,GameDatabase db,Action
             surface.Item1==floor && Math.Abs(surface.Item2-Offset.Y-to.Y)<2 && Math.Abs(surface.Item2-Offset.Y-p.Y)<2 && accepts(p);
         if (Valid(from)) return true;
         float angle=MathF.Atan2(from.Z-to.Z,from.X-to.X);
-        foreach(float fraction in new[]{.75f,.45f,.96f})
+        ReadOnlySpan<float> fractions=[.75f,.45f,.96f];
+        foreach(float fraction in fractions)
         for(int i=0;i<8;i++)
         {
             float a=angle+(i%2==0 ? i/2 : -(i+1)/2)*MathF.PI/4;
             var p=to+new Vector3(MathF.Cos(a),0,MathF.Sin(a))*(reach*fraction);
-            if (Valid(p) && Route(from,p,steps) && steps.Count>0 && Valid(steps.Last())) return true;
+            if (Valid(p) && Route(from,p,steps) && steps.Count>0 && Valid(Endpoint(steps,from))) return true;
         }
         steps.Clear();
         return false;
     }
 
+    internal static Vector3 Endpoint(Queue<Vector3> steps,Vector3 fallback)
+    {
+        foreach(var p in steps) fallback=p;
+        return fallback;
+    }
+
+    // Exact local endpoints only, for one crew pass. Share the geometry,
+    // never the consumable queues, working ranges or interactions.
+    readonly Dictionary<(Vector3,Vector3),int> routes=new();
+    readonly Vector3[]?[] buffers=new Vector3[64][];
+    readonly int[] lengths=new int[64];
+    bool batching;
+    int lockVersion;
+    internal void BeginRoutes()
+    {
+        routes.Clear();
+        batching=map!=null;
+        lockVersion=map?.Walk.Doors.Version ?? 0;
+    }
+    internal void EndRoutes()
+    {
+        batching=false;
+        routes.Clear();
+    }
     public bool Route(Vector3 from,Vector3 to,Queue<Vector3> steps)
+    {
+        if (!batching || from==to || map==null || map.Walk.Doors.Version!=lockVersion)
+            return ComputeRoute(from,to,steps);
+        var key=(from,to);
+        if (routes.TryGetValue(key,out int i))
+        {
+            steps.Clear();
+            for(int n=0;n<lengths[i];n++) steps.Enqueue(buffers[i]![n]);
+            return lengths[i]>=0;
+        }
+        bool found=ComputeRoute(from,to,steps);
+        i=routes.Count;
+        if (i<buffers.Length && steps.Count<=256)
+        {
+            if (steps.Count>0)
+            {
+                if (buffers[i]==null || buffers[i]!.Length<steps.Count)
+                    buffers[i]=new Vector3[Math.Max(16,steps.Count)];
+                steps.CopyTo(buffers[i]!,0);
+            }
+            lengths[i]=found ? steps.Count : -1;
+            routes.Add(key,i);
+        }
+        return found;
+    }
+
+    bool ComputeRoute(Vector3 from,Vector3 to,Queue<Vector3> steps)
     {
         steps.Clear();
         if (from==to) return true;
@@ -349,9 +476,8 @@ internal sealed class CabinNavigation(GameInstall install,GameDatabase db,Action
     public bool WaitAtDoor(World w,Vector3 at,Vector3 next)
     {
         if (map==null) return false;
-        foreach(var s in map.Sites)
+        foreach(var s in houses)
         {
-            if (!s.House) continue;
             foreach(var f in w.Fixtures.OfBuilding(s.Id))
             {
                 if (f.Kind!=FixtureKind.Door || f.DoorBroken || f.OpenAmount>=.9f ||

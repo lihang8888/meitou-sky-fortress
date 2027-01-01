@@ -4,7 +4,28 @@ using Meitou.Simulation;
 
 namespace SkyFortressLab;
 
-internal readonly record struct CrewInfo(CharacterId Id,Vector3 Local,bool Assigned,bool Crossing,bool Blocked,int Queued,Vector3 Goal);
+internal readonly record struct CrewInfo(CharacterId Id,Vector3 Local,bool Assigned,bool Crossing,bool Blocked,int Queued,Vector3 Goal,string? Bed=null);
+
+// Published to parallel render jobs. Never change an index once published.
+// Slot lookup is fast, but a recycled slot must also match the generation.
+internal sealed class CrewIndex(CharacterId[] ids)
+{
+    readonly Dictionary<int,int> slots=Build(ids);
+    internal CharacterId[] Ids=>ids;
+    static Dictionary<int,int> Build(CharacterId[] people)
+    {
+        var map=new Dictionary<int,int>(people.Length);
+        for(int i=0;i<people.Length;i++) map.Add(people[i].Slot,i);
+        return map;
+    }
+    internal int Find(CharacterId id)=>slots.TryGetValue(id.Slot,out int i) && ids[i]==id ? i : -1;
+    internal static int Find(CrewIndex? index,CrewInfo[] roster,CharacterId id)
+    {
+        if (index!=null) return index.Find(id);
+        for(int i=0;i<roster.Length;i++) if (roster[i].Id==id) return i;
+        return -1;
+    }
+}
 
 public sealed record ShipView(Vector3 Position,float Yaw,float Speed,float Cruise,float Altitude,float Clearance,
     int Vertical, bool Parked,bool Landing,bool Building,bool Station,bool Ramp,bool Lights,bool Follow,
@@ -28,6 +49,7 @@ public sealed record ShipView(Vector3 Position,float Yaw,float Speed,float Cruis
     internal CabinNavigation.Room[] Rooms {get;init;}=[];
     public string TownId {get;init;}="";
     public bool Editing {get;init;}
+    internal CrewIndex? Index {get;init;}
     internal CrewInfo[] Roster {get;init;}=[];
     internal int Approaching {get;init;}
     internal int Unfinished {get;init;}
@@ -144,10 +166,27 @@ public sealed partial class Flight
         return ends;
     }
 
+    CrewIndex? rosterIndex;
+    CrewInfo[] SampleCrew()
+    {
+        var sample=new CrewInfo[crew.Count];
+        var ids=rosterIndex?.Ids;
+        bool same=ids?.Length==sample.Length;
+        int i=0;
+        foreach(var r in crew.Values)
+        {
+            if (same && ids![i]!=r.Id) same=false;
+            sample[i++]=new(r.Id,r.Local,r.Work!=null,r.Crossing!=0,r.Blocked,r.Stops.Count,r.Goal,r.Sleeping?.Bed);
+        }
+        if (!same) rosterIndex=new(Array.ConvertAll(sample,r=>r.Id));
+        return sample;
+    }
+
     public object Publish(World w)
     {
         if (!active) return null!;
         Vector3? goal=helm.Target is { } g ? new(g.X,w.Walkability.TerrainHeight(g.X,g.Y),g.Y) : null;
+        var roster=SampleCrew();
         return new ShipView(helm.Position,helm.Yaw,helm.Speed,helm.Cruise,helm.Altitude,
             helm.Position.Y-helm.GroundLevel-132.3f,Math.Sign(helm.Vertical),helm.Landed,helm.Landing,helm.Building,
             helm.Station,helm.Ramp,helm.Lights,helm.Follow,helm.Extension,helm.Fold,crew.Count,town.Count,
@@ -157,8 +196,8 @@ public sealed partial class Flight
         {
             FixedY=helm.FixedY,FlightHeight=helm.FlightHeight,
             Intakes=Intakes(w),Energy=town.Energy,Taps=town.TapCount,LiveTaps=town.LiveTaps,WaterUsers=town.Consumers,
-            Sky=town.Sky,Terraces=town.Terraces,OpenWindows=town.OpenWindows,Links=town.Routes.Links,Stairs=town.Routes.Stairs,Rooms=Cabins?.Rooms ?? [],Riders=crew.Keys.ToArray(),TownId=town.Id,Editing=helm.Editing,
-            Roster=[..crew.Values.Select(r=>new CrewInfo(r.Id,r.Local,r.Work!=null,r.Crossing!=0,r.Blocked,r.Stops.Count,r.Goal))],
+            Sky=town.Sky,Terraces=town.Terraces,OpenWindows=town.OpenWindows,Links=town.Routes.Links,Stairs=town.Routes.Stairs,Rooms=Cabins?.Rooms ?? [],Riders=rosterIndex!.Ids,TownId=town.Id,Editing=helm.Editing,
+            Roster=roster,Index=rosterIndex,
             TickSeconds=w.TickSeconds,TurnDemand=helm.TurnDemand,Houses=town.Houses,GunSites=town.GunSites,Barrels=PublishBarrels(),Flow=town.StorageFlow,Shortfall=town.Shortfall,PoweredGuns=town.PoweredGuns,
             Charging=town.Charging,Approaching=incoming.Count,Unfinished=town.Unfinished,Routing=Cabins?.Busy==true
         };

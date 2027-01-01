@@ -45,6 +45,18 @@ static class BaseChecks
             ball.Parts[0].Yaw && !ball.Parts[1].Yaw && ball.Parts[1].Parent==0 && ball.Gun.BarrelZ==BallTurret.Barrel,"ball joints");
         float[] joints=[0,0];
         var pivot=new Vector3(0,-BallTurret.Drop,0);
+        var orient=typeof(TurretRig).GetMethod(nameof(TurretRig.Turn),
+            [typeof(IReadOnlyList<TurretPart>),typeof(float[]),
+             typeof(Vector3),typeof(Quaternion),typeof(float),typeof(Vector3),typeof(float)]);
+        if (orient!=null)
+        {
+            var rotation=Quaternion.CreateFromYawPitchRoll(.4f,.5f,.1f);
+            var origin=new Vector3(201,300,40);
+            var rotatedAim=origin+Vector3.Transform(pivot+new Vector3(0,-150,0),rotation);
+            float[] pose=[0,0];
+            for(int k=0;k<40;k++) orient.Invoke(null,[ball.Parts,pose,origin,rotation,1f,rotatedAim,.1f]);
+            Check(Math.Abs(pose[1]-MathF.PI/2)<.001f,"mounted quaternion traverse");
+        }
         for(int i=-100;i<=40;i++)
         {
             var point=pivot+new Vector3(0,-200,Math.Clamp(-i,-40,40));
@@ -1057,7 +1069,14 @@ static class BaseChecks
             }
             Check(Rotor(0).Y>.999f && Rotor(75).Z is >.60f and <.71f && Rotor(150).Z>.98f &&
                 Rotor(-30).Z<-.4f,"tiltrotor axis");
-            Console.WriteLine("PASS tiltrotor hover, forward conversion and reverse");
+            for(int step=0;step<=40;step++)
+            {
+                rig.Animate(new Deck(air.Position,Quaternion.Identity),air with {Fold=step/40f},.01f);
+                for(int blade=1;blade<8;blade+=2)
+                    Check(Math.Abs(rig.Rotors[blade].Translation.X-air.Position.X)>HighDeck.OuterEdge+127+10,
+                        $"fan crosses outer camp during fold {step}");
+            }
+            Console.WriteLine("PASS tiltrotor hover, forward conversion, reverse and outer camp clearance");
             var moving=new Deck(air.Position,Quaternion.Identity);
             float Angle(int i)=>MathF.Atan2(rig.Rotors[i].M33,rig.Rotors[i].M32);
             foreach(int direction in new[]{-1,1})

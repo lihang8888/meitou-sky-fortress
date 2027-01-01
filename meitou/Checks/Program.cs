@@ -38,7 +38,8 @@ static class Checks
         DeckFoundations.Install(new HarmonyLib.Harmony("skyfortress.checks.foundations"));
         var name = Path.GetFileName(folder);
         var header = ModHeader.TryRead(Path.Combine(folder, name + ".mod"));
-        Require(header?.FileType == 16, "FCS header rejected");
+        // Generated records are v16. The Steam FCS saves the same mod with a length-prefixed v17 header.
+        Require(header?.FileType is 16 or 17, "FCS header rejected");
         var manifest = CodeModManifest.Read(Path.Combine(folder, "meitou.json"));
         Require(manifest.Id == Deck.ModId && ModApi.Supports(manifest.ApiVersion), "Incompatible manifest");
         var dll = Path.Combine(folder, manifest.Assemblies.Single());

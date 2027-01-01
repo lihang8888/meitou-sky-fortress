@@ -85,6 +85,7 @@ public sealed partial class Flight
     internal bool CampReady(BuildSite site)=>town.Sky.WorkSpots.ContainsKey(site.Id);
     internal bool AtCamp(BuildSite site,Vector3 position)=>
         town.Sky.WorkSpots.TryGetValue(site.Id,out var spot) &&
+        Math.Abs(helm.Position.Y+spot.Y-position.Y)<=12 &&
         Vector3.DistanceSquared(helm.Pose.ToLocal(position),spot)<=15*15;
 
     // Confirm normally orders only the last site. Expand its chain in
@@ -94,7 +95,7 @@ public sealed partial class Flight
     {
         if (who.Count==0 || target is not {Complete:false} || target.Owner!=faction ||
             HighDeck.TypeOf(target.Record) is not {Root:false} ||
-            world.SystemOf<Flight>() is not {active:true} f || world.Settings.Server!=null) return true;
+            world.SystemOf<Flight>() is not {active:true} f || world.Settings.Server!=null || f.CampReady(target)) return true;
         var deck=f.helm.Pose;
         var parts=new List<HighDeck.Piece>();
         foreach(var site in world.Buildings.All)

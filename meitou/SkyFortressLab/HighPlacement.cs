@@ -13,13 +13,21 @@ internal sealed partial class ShipTown
     {
         if (!sites.TryGetValue(id,out var f) || f.Site.Container!=null || HighDeck.TypeOf(f.Record)!=null ||
             Math.Abs(f.Pose.Local.Y-piece.Centre.Y)>2) return false;
-        // Test the whole rotated building, including tents spanning a join.
+        // A rotated footprint and a square tile have four separating axes.
+        // Testing just the furniture axes incorrectly includes the empty
+        // corners of the tile's bounding box in furniture space.
         var inv=Quaternion.Conjugate(f.Pose.Turn);
+        float c=Math.Abs(1-2*inv.Y*inv.Y),s=Math.Abs(2*inv.Y*inv.W);
+        const float halfTile=15,epsilon=.1f;
+        float extentX=halfTile+c*f.Half.X+s*f.Half.Y;
+        float extentZ=halfTile+s*f.Half.X+c*f.Half.Y;
+        float r=halfTile*(c+s);
         foreach(var tile in piece.Tiles())
         {
-            var d=Vector3.Abs(Vector3.Transform(tile-f.Pose.Local,inv));
-            float r=15*(Math.Abs(1-2*inv.Y*inv.Y)+Math.Abs(2*inv.Y*inv.W));
-            if (d.X<f.Half.X+r-.1f && d.Z<f.Half.Y+r-.1f) return true;
+            var delta=tile-f.Pose.Local;
+            if (Math.Abs(delta.X)>=extentX-epsilon || Math.Abs(delta.Z)>=extentZ-epsilon) continue;
+            var d=Vector3.Abs(Vector3.Transform(delta,inv));
+            if (d.X<f.Half.X+r-epsilon && d.Z<f.Half.Y+r-epsilon) return true;
         }
         return false;
     }
@@ -76,7 +84,7 @@ internal static partial class DeckPlacement
         var snapshot=session.CurrentSnapshot;
         if (snapshot.Extra<ShipView>()?.Sky is not { } sky ||
             snapshot.CarrierFloors.FirstOrDefault(f=>f.Carrier==Deck.Id) is not {Closed:false} main ||
-            Vector2.Distance(centre,new(main.Position.X,main.Position.Z))>radius+1100 ||
+            Vector2.Distance(centre,new(main.Position.X,main.Position.Z))>radius+HighDeck.SearchRadius ||
             Picking.GetValue(player) is { } pick && Hidden.GetValue(pick) is Func<CarrierId,bool> hide && hide(Deck.Id)) return false;
         high=sky;
         var deck=new Deck(main.Position,main.Rotation);
@@ -84,6 +92,8 @@ internal static partial class DeckPlacement
         void Add(FloorNode n)
         {
             if (n.NodeType!=nodeType || HiddenHigh(n.Position.Y)) return;
+            if (nodeType==SpanKit.First && pin?.Mode==__instance &&
+                (n.Position!=pin.Start.At || MathF.Cos(n.Yaw-HighDeck.Yaw(pin.Start.Dir))<.999f)) return;
             var q=Quaternion.Normalize(deck.Rotation*Quaternion.CreateFromAxisAngle(Vector3.UnitY,n.Yaw));
             ____nodeTargets.Add(new(GhostSnap.CarrierNode,deck.ToWorld(n.Position),q));
         }
@@ -100,6 +110,8 @@ internal static partial class DeckPlacement
         var local=deck.ToLocal(q.Position);
         var turn=Quaternion.Conjugate(deck.Rotation)*q.Rotation;
         var p=HighDeck.Piece.Pose("",k,local,turn,false);
+        if (!p.FitsFrame())
+            return "整块高架都要在飞艇外框内，请换一侧挂点或更小的构件。";
         if (Vector3.DistanceSquared(local,p.At)>.1f || !Project(deck,q.Queued).Allows(p))
             return "请对准可用的梯顶或平台边缘挂点。";
         if (HiddenHigh(p.Centre.Y)) return "请先显示目标层。";
@@ -127,6 +139,7 @@ internal static partial class DeckPlacement
                 {
                     var pos=Vector2.Lerp(a,b,(float)j/steps);
                     var point=deck.ToLocal(new(pos.X,q.Position.Y,pos.Y));
+                    if (!HighDeck.InFrame(point,.1f)) return "建筑底面超出飞艇外框。";
                     if (!high.Built.Any(p=>p.Flat(point,2))) return "建筑底面超出高架，请先扩建。";
                     if (!high.Built.Any(p=>p.Flat(Vector3.Lerp(local,point,.5f),2))) return "请先补齐建筑下方的空隙。";
                 }

@@ -54,14 +54,25 @@ internal sealed partial class ShipTown
     }
 
     readonly Machine?[] motors=new Machine?[4];
-    // Take turns even when only a single unit arrives. Never reclaim old
-    // local stocks or the partially consumed unit controlled by Meitou.
+    // Keep the in-progress unit (Level) separate from whole fuel items.
+    internal static int FuelLimit(InputSlot input)=>Math.Min(Buffer,input.Recipe.Capacity);
     void Feed(World w)
     {
         Array.Clear(motors);
         foreach(var (id,f) in sites)
             if (f.Site is {Record:Engine,Complete:true,Destroyed:false,Hibernated:false,Dismantling:false} &&
-                w.Machines.Find(id) is { Inputs.Length:>0 } m) motors[Slot(f)]=m;
+                f.Machine is { Inputs.Length:>0 } m)
+            {
+                var slot=m.Inputs[0];
+                int limit=FuelLimit(slot);
+                if (slot.Count>limit)
+                {
+                    log?.Invoke($"tick={w.Tick} capped turbine fuel site={id} old={slot.Count} limit={limit}");
+                    slot.Count=limit;
+                    w.Machines.Touch();
+                }
+                motors[Slot(f)]=m;
+            }
         if (!feed || oil==0) return;
         int before=oil;
         for (int idle=0;idle<4 && oil>0;)
@@ -71,7 +82,7 @@ internal sealed partial class ShipTown
             idle++;
             if ((closed&(1<<i))!=0 || motors[i] is not {PowerOn:true,Broken:false} m) continue;
             var input=m.Inputs[0];
-            if (input.Count>=Math.Min(Buffer,input.Recipe.Capacity)) continue;
+            if (input.Count>=FuelLimit(input)) continue;
             input.Count++;
             oil--;
             idle=0;

@@ -24,12 +24,13 @@ static class CabinChecks
     static void Stern(GameDatabase db,GameInstall install)
     {
         var nav=new CabinNavigation(install,db,Console.WriteLine);
-        nav.Request([
+        CabinNavigation.Site[] layout=[
             new("starboard","4078-D-TwoStorey.mod",new(372.78522f,16.312132f,-356.69122f),new(0,-.7050205f,0,.70918703f),true,null,0),
             new("left",Deck.Stair,new(-249.9999f,16,-584.00183f),Quaternion.Identity,false,null,0),
             new("right",Deck.Stair,new(249.99948f,16,-584.00085f),Quaternion.Identity,false,null,0),
             new("central","4028-TwoStorey.mod",new(-2.6801605f,15.843993f,-482.10596f),new(0,.0053593814f,0,.9999857f),true,null,0)
-        ],3);
+        ];
+        nav.Request(layout,3);
         for(int k=0;nav.Busy && k<3000;k++) { Thread.Sleep(10); nav.Poll(); }
         Check(nav.Ready,"stern test bake failed");
         var start=new Vector3(31.716448f,16,-160.57152f);
@@ -79,6 +80,43 @@ static class CabinChecks
         Walk(mid,end);
         Walk(mid,new(-264.951f,16,-568.60724f));
         Console.WriteLine("PASS logged port stern crossing both ways and new orders midway, two houses and two stairs");
+        var original=nav.Rooms;
+        var item=new CabinNavigation.Site("rack","898-gamedata.base",new(-310,16,250),Quaternion.Identity,false,null,0,new(14));
+        int initial=nav.BakeCount;
+        for(int i=0;i<6;i++)
+        {
+            nav.Request([..layout,item with {At=new(-310+i*8,16,250)}],3);
+            nav.Poll();
+            Check(nav.Ready && nav.Busy && nav.BakeCount==initial,"intermediate furniture layout baked");
+        }
+        nav.Request([..layout],3);
+        Check(!nav.Busy && ReferenceEquals(original,nav.Rooms),"undo pending edit");
+        for(int i=0;i<9;i++)
+        {
+            nav.Request([..layout,item with {At=new(-310+i*8,16,250)}],3);
+            nav.Poll();
+        }
+        Check(nav.BakeCount==initial+1,"continuous edits starved bake");
+        CabinNavigation.Site[] final=[..layout,item with {At=new(-246,16,250)}];
+        nav.Request([..layout,item],3);
+        nav.Request(final,3);
+        for(int k=0;nav.Busy && k<3000;k++) { Thread.Sleep(10); nav.Poll(); }
+        var furnished=nav.Rooms;
+        Check(!nav.Busy && nav.BakeCount==initial+1 && furnished.Length==2 &&
+            !ReferenceEquals(original,furnished),"matching worker not reused");
+        nav.Request([..layout],3);
+        Check(ReferenceEquals(original,nav.Rooms) && !nav.Busy,"previous exact layout lost");
+        Walk(start,end);
+        nav.Request(final,3);
+        Check(ReferenceEquals(furnished,nav.Rooms) && !nav.Busy,"redo cache miss");
+        nav.Request([..layout,item with {At=final[^1].At,Floor=1}],3);
+        Check(nav.Busy,"different floor reused");
+        nav.Request(final,3);
+        nav.Request([],0);
+        Check(!nav.Ready && !nav.Busy,"removed house retained walkable map");
+        nav.Request(final,3);
+        Check(ReferenceEquals(furnished,nav.Rooms) && !nav.Busy,"unchanged reactivation");
+        Console.WriteLine("PASS coalesced edits, bounded wait, in-flight matching and exact undo/redo of cabin layouts");
     }
 
     sealed class PickupTick : ITickSystem
@@ -409,7 +447,7 @@ static class CabinChecks
                 {
                     if (nav.Busy) Thread.Sleep(2);
                     Tick();
-                    Check(nav.Ready && nav.BakeCount==before+1,"rebaked for individual furniture");
+                    Check(nav.Ready && nav.BakeCount<=before+1 && (nav.Busy || nav.BakeCount==before+1),"rebaked for individual furniture");
                 }
                 Check(item.Complete,"blocked batch site "+item.Id+" at "+Local());
             }

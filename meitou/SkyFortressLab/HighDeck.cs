@@ -8,11 +8,13 @@ namespace SkyFortressLab;
 // Its origin stays there even after the new floor becomes usable.
 internal sealed partial class HighDeck
 {
-    internal sealed record Kind(int Node,string Model,string Name,int Width,int Length,int Run=0,int Rise=0)
+    internal sealed record Kind(int Node,string Model,string Name,int Width,int Length,int Run=0,int Rise=0,int Shift=0)
     {
         public string Id=>$"{Node}-SkyFortressLab.mod";
+        public bool Link=>Node>=SpanKit.First && Node<SpanKit.Next;
         public bool Root=>Node is 100400 or 100428;
         public bool Bare=>Length==0;
+        public bool Landing=>Node==100442;
         public bool Octagon=>Node==100408;
     }
     internal static readonly Kind[] Types=[
@@ -25,7 +27,11 @@ internal sealed partial class HighDeck
         new(100412,"SkyLongSpan","高架长栈桥",30,120),
         new(100430,"SkyFlight","高架楼梯",60,0,60,40),
         new(100432,"SkyStairway","高架长梯",60,0,120,80),
-        new(100418,"SkyBroad","高架宽平台",120,60)
+        new(100418,"SkyBroad","高架宽平台",120,60),
+        new(100438,"SkyDescent","高架下行梯",60,0,60,-40),
+        new(100440,"SkyLongDescent","高架下行长梯",60,0,120,-80),
+        new(100442,"SkyLanding","高架转角台",30,30),
+        SpanKit.All[0]
     ];
     // Saved sites retain their original landing, floor and model.
     internal static readonly Kind[] Legacy=[
@@ -33,11 +39,19 @@ internal sealed partial class HighDeck
         new(100414,"SkySteps","高架楼梯（旧式带平台）",60,60,60,40),
         new(100416,"SkyTallSteps","高架长梯（旧式带平台）",60,60,120,80)
     ];
-    static readonly Dictionary<string,Kind> kinds=Types.Concat(Legacy).ToDictionary(k=>k.Id);
+    internal static readonly Kind[] Catalog=[..Types,..SpanKit.All.Skip(1)];
+    static readonly Dictionary<string,Kind> kinds=Catalog.Concat(Legacy).ToDictionary(k=>k.Id);
     internal static Kind? TypeOf(string id)=>kinds.GetValueOrDefault(id);
     internal static bool Canopy(string? name)=>name!=null &&
         (name.Contains("帐篷") || name.Contains("帳篷") || name.Contains("tent",StringComparison.OrdinalIgnoreCase));
     internal const int Inset=5,Top=300;
+    // Smallest square on 3 m tile edges enclosing hull + gas bags. Anchor
+    // at the stern so its platforms fit. Moving fans stay outside the frame.
+    internal const int OuterEdge=810,Stern=870,Bow=2*OuterEdge-Stern;
+    internal static readonly float SearchRadius=MathF.Sqrt(OuterEdge*OuterEdge+Stern*Stern)+1;
+    internal static bool InFrame(Vector3 at,float margin=0)=>
+        Math.Abs(at.X)<=OuterEdge+margin && at.Z>=-Stern-margin && at.Z<=Bow+margin;
+    internal static bool SavedPosition(Vector3 at)=>at.Y is >=99 and <=Top+1 && InFrame(at,1);
     static readonly Vector3[] axes=[Vector3.UnitX,-Vector3.UnitX,Vector3.UnitZ,-Vector3.UnitZ];
     internal static float Yaw(Vector3 dir)=>MathF.Atan2(dir.X,dir.Z);
     internal static Vector3 Round(Vector3 p)=>new(MathF.Round(p.X),MathF.Round(p.Y),MathF.Round(p.Z));
@@ -47,7 +61,7 @@ internal sealed partial class HighDeck
             new(id,k,Round(p),Round(Vector3.Transform(Vector3.UnitZ,q)),built);
         internal Vector3 Side=>new(Dir.Z,0,-Dir.X);
         internal Vector3 Foot=>At+Dir*Inset;
-        internal Vector3 Lip=>Foot+Dir*Kind.Run+Vector3.UnitY*Kind.Rise;
+        internal Vector3 Lip=>Foot+Dir*Kind.Run+Side*Kind.Shift+Vector3.UnitY*Kind.Rise;
         internal Vector3 Centre=>Lip+Dir*(Kind.Length/2);
         // The 3 m tile centre serves bridges. Both ends of its edge
         // serve wider pieces, including the two flush offsets on a 6 m face.
@@ -66,6 +80,11 @@ internal sealed partial class HighDeck
                 var edge=tile+dir*(15-Inset);
                 var side=new Vector3(dir.Z,0,-dir.X)*15;
                 yield return (edge,dir,true);
+                if (Kind.Landing)
+                {
+                    yield return (edge,dir,false);
+                    continue;
+                }
                 yield return (edge-side,dir,false);
                 yield return (edge+side,dir,false);
             }
@@ -75,7 +94,7 @@ internal sealed partial class HighDeck
             if (child.At.Y!=Centre.Y || child.Kind.Root) return false;
             if (Kind.Bare) return child.Foot==Lip && child.Dir==Dir;
             return Flat(child.At,.1f) && !Flat(child.Foot+child.Dir*2) &&
-                Sockets().Any(s=>s.At==child.At && s.Dir==child.Dir && s.Narrow==(child.Kind.Width==30));
+                Sockets().Any(s=>s.At==child.At && s.Dir==child.Dir && (child.Kind.Link || s.Narrow==(child.Kind.Width==30)));
         }
         internal bool Flat(Vector3 p,float margin=0)
         {
@@ -90,7 +109,7 @@ internal sealed partial class HighDeck
             if (Kind.Run==0) return false;
             var d=p-Foot;
             float z=Vector3.Dot(d,Dir);
-            return z>=-margin && z<=Kind.Run+margin && Math.Abs(Vector3.Dot(d,Side))<=15+margin &&
+            return z>=-margin && z<=Kind.Run+margin && Math.Abs(Vector3.Dot(d,Side)-z*Kind.Shift/Kind.Run)<=15+margin &&
                 Math.Abs(d.Y-z*Kind.Rise/Kind.Run)<2;
         }
         internal bool Holds(Vector3 p)=>Flat(p,.1f) || Ramp(p,.1f);
@@ -117,6 +136,14 @@ internal sealed partial class HighDeck
                 return gap.X<0 && gap.Y<0 && gap.Z<0;
             }
             if (Vector3.DistanceSquared(Centre,b.Centre)>360*360) return false;
+            if (Kind.Shift!=0 || b.Kind.Shift!=0)
+            {
+                // The sloping sides add one separating axis per skewed bridge.
+                foreach(var (c,halfA) in Boxes())
+                foreach(var (d,g) in b.Boxes())
+                    if (Intersect(c,halfA,d,g) && !Separated(c,b,d,g) && !b.Separated(d,this,c,halfA)) return true;
+                return false;
+            }
             var a=FlatHalf;
             var h=b.FlatHalf;
             if (!Kind.Bare && !b.Kind.Bare && Intersect(Centre,a,b.Centre,h)) return true;
@@ -126,20 +153,32 @@ internal sealed partial class HighDeck
             return !Kind.Bare && Intersect(Centre,a,mid,b.StepHalf) ||
                 Kind.Run!=0 && Intersect((Foot+Lip)*.5f,StepHalf,mid,b.StepHalf);
         }
+        bool Separated(Vector3 c,Piece other,Vector3 d,Vector3 half)
+        {
+            if (Kind.Shift==0) return false;
+            var normal=Side*Kind.Run-Dir*Kind.Shift;
+            float width=other.Kind.Shift==0 ? Vector3.Dot(Vector3.Abs(normal),half) :
+                15*Math.Abs(Vector3.Dot(other.Side,normal))+.5f*Math.Abs(Vector3.Dot(other.Lip-other.Foot,normal));
+            return Math.Abs(Vector3.Dot(d-c,normal))>=15*Kind.Run+width;
+        }
         Vector3 FlatHalf=>Vector3.Abs(Side)*(Kind.Width/2)+Vector3.Abs(Dir)*(Kind.Length/2)+Vector3.UnitY*18;
-        Vector3 StepHalf=>Vector3.Abs(Side)*15+Vector3.Abs(Dir)*(Kind.Run/2)+Vector3.UnitY*(18+Kind.Rise*.5f);
+        Vector3 StepHalf=>Vector3.Abs(Side)*(15+Math.Abs(Kind.Shift)*.5f)+Vector3.Abs(Dir)*(Kind.Run*.5f)+Vector3.UnitY*(18+Math.Abs(Kind.Rise)*.5f);
+        internal bool FitsFrame()
+        {
+            foreach(var (c,h) in Boxes())
+                if (!InFrame(c-h) || !InFrame(c+h)) return false;
+            return true;
+        }
         internal bool Clear(int terraces)
         {
-            if (Centre.Y>Top || (!Kind.Root && At.Y<100) || !axes.Contains(Dir)) return false;
-            foreach(var (c,h) in Boxes())
+            if (Centre.Y is <100 or >Top || (!Kind.Root && At.Y is <100 or >Top) || !axes.Contains(Dir) || !FitsFrame()) return false;
+            if (terraces!=0) foreach(var (c,h) in Boxes())
             {
                 float x=Math.Abs(c.X),z=Math.Abs(c.Z);
-                if (x+h.X>810 || z+h.Z>570 || x+h.X>720 && z+h.Z>190) return false;
                 if (x+h.X>530 && z-h.Z<190 && (terraces&Deck.Side(c.X))!=0 && c.Y-h.Y<120) return false;
-                // Keep the side hatch unobstructed at the ascent's foot.
-                if (Kind.Root && Math.Abs(At.Z-65)<35) return false;
             }
-            return true;
+            // Keep the side hatch unobstructed at the ascent's foot.
+            return !Kind.Root || Math.Abs(At.Z-65)>=35;
         }
     }
 
@@ -147,7 +186,8 @@ internal sealed partial class HighDeck
     internal readonly Piece[] Built;
     internal readonly FloorNode[] Roots;
     internal readonly (int Height,FloorArea[] Areas,FloorNode[] Nodes)[] Levels;
-    internal readonly List<(Vector3 At,float Yaw,int Variant)> Rails=[];
+    internal readonly record struct Rail(Vector3 At,float Yaw,int Variant,float Scale,string Key);
+    internal readonly List<Rail> Rails=[];
     internal readonly List<(Vector3 At,float Yaw)> Patches=[];
     internal readonly record struct Obstacle(Vector3 At,Quaternion Turn,Vector2 Half);
     internal readonly Obstacle[] Obstacles;
@@ -183,6 +223,20 @@ internal sealed partial class HighDeck
         Roots=[..roots];
         MainNodes=[..Deck.UpperNodes,..Roots];
         List<(int,FloorArea[],FloorNode[])> levels=[];
+        // All straight edges lie on the 1.5 m lattice. A centred staircase
+        // or an offset walkway can occupy either half of a 3 m tile face.
+        HashSet<(Vector3 At,Vector3 Dir)> openings=[];
+        if (!preview) foreach(var stair in Built)
+        {
+            if (stair.Kind.Run==0) continue;
+            for(int sign=-1;sign<=1;sign+=2)
+            {
+                var shift=stair.Side*(sign*7.5f);
+                openings.Add((stair.Foot+shift,stair.Dir));
+                openings.Add((stair.Lip+shift,-stair.Dir));
+            }
+        }
+        List<(Vector3 Tile,Vector3 Dir,Vector3 Side)> seams=[];
         foreach(var group in pieces.GroupBy(p=>(int)p.Centre.Y))
         {
             var tiles=group.Where(p=>p.Complete).SelectMany(p=>p.Tiles()).ToHashSet();
@@ -197,18 +251,30 @@ internal sealed partial class HighDeck
                 {
                     if (tiles.Contains(tile+dir*30)) continue;
                     var edge=tile+dir*15;
-                    bool passage=Built.Any(p=>p.Kind.Run>0 &&
-                        ((p.Dir==dir && Vector3.DistanceSquared(p.Foot,edge)<=225) ||
-                        (p.Dir==-dir && Vector3.DistanceSquared(p.Lip,edge)<=225)));
-                    if (passage || group.Any(p=>p.Complete && p.Kind.Octagon && p.Flat(edge+dir*5))) continue;
-                    Rails.Add((edge,Yaw(dir),Math.Abs((int)(tile.X*11+tile.Z*7+tile.Y)/10)%3));
+                    if (group.Any(p=>p.Complete && p.Kind.Octagon && p.Flat(edge+dir*5))) continue;
+                    var side=new Vector3(dir.Z,0,-dir.X);
+                    bool Open(Vector3 tangent)
+                    {
+                        if (!tiles.Contains(tile+dir*30+tangent*15))
+                            return openings.Contains((edge+tangent*7.5f,dir));
+                        if (dir.X+dir.Z>0) seams.Add((tile,dir,tangent));
+                        return true;
+                    }
+                    bool left=Open(-side),right=Open(side);
+                    if (left && right) continue;
+                    float scale=left==right ? 1 : .5f;
+                    var at=left==right ? edge : edge+side*(left ? 7.5f : -7.5f);
+                    int variant=Math.Abs((int)(tile.X*11+tile.Z*7+tile.Y)/10)%3;
+                    // Keep identity tied to the local edge, never a moving draw-list slot.
+                    var key=$"rail/{(int)(at.X*2)}/{(int)at.Y}/{(int)(at.Z*2)}/{(int)(dir.X+dir.Z*2)}/{variant}/{(int)(scale*2)}";
+                    Rails.Add(new(at,Yaw(dir),variant,scale,key));
                 }
             }
             foreach(var p in group)
             foreach(var (at,dir,narrow) in p.Sockets())
             foreach(var k in Types)
             {
-                if (k.Root || narrow!=(k.Width==30) || !seen.Add((at,dir,k.Node))) continue;
+                if (k.Root || !k.Link && narrow!=(k.Width==30) || !seen.Add((at,dir,k.Node))) continue;
                 var next=new Piece("",k,at,dir,false);
                 if (next.Clear(terraces) && !pieces.Any(next.Overlaps)) nodes.Add(new(k.Node,at,Yaw(dir)));
             }
@@ -217,19 +283,15 @@ internal sealed partial class HighDeck
         Levels=[..levels];
         if (!preview)
         {
-            foreach(var child in pieces)
-            {
-                if (child.Kind.Root) WorkSpots[child.Id]=child.At;
-                else if (Array.Find(Built,p=>p!=child && p.Joins(child)) is { } parent)
-                    WorkSpots[child.Id]=parent.Kind.Bare ? child.Foot : child.At;
-            }
-            InitPaths();
+            InitPaths(seams);
+            InitWorkSpots();
             InitSupports();
         }
     }
 
     internal bool Allows(Piece p)
     {
+        if (p.Kind.Link) return p.Clear(Mask) && !Pieces.Any(p.Overlaps) && Pieces.Any(parent=>parent.Joins(p));
         var nodes=p.Kind.Root ? Roots : Levels.FirstOrDefault(l=>l.Height==p.At.Y).Nodes;
         return nodes!=null && nodes.Any(n=>n.NodeType==p.Kind.Node && n.Position==p.At &&
             MathF.Cos(n.Yaw-Yaw(p.Dir))>.999f);
@@ -245,7 +307,7 @@ internal sealed partial class HighDeck
         foreach(var piece in Built) if (piece.Holds(p)) return true;
         return false;
     }
-    internal bool Upper(Vector3 p)=>Built.Length!=0 && p.Y>16.01f && Supports(p);
+    internal bool Upper(Vector3 p)=>Built.Length!=0 && p.Y>16.01f && InFrame(p,.1f) && Supports(p);
     internal IEnumerable<CarrierFloor> Floors(Deck d)
     {
         foreach(var (y,areas,nodes) in Levels)
@@ -258,7 +320,7 @@ internal sealed partial class HighDeck
         hit=max; at=default;
         foreach(var p in Built)
         {
-            if (DeckPlacement.HiddenHigh(p.Centre.Y)) continue;
+            if (DeckPlacement.HiddenHigh(Math.Max(p.At.Y,p.Centre.Y))) continue;
             if (d.Y<-.00001f)
             {
                 float t=(p.Centre.Y-o.Y)/d.Y;

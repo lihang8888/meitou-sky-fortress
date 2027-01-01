@@ -31,6 +31,26 @@ static class PackageChecks
             order.Entries.Add(new(name, Path.Combine(gameDir,"data",name)));
         order.Entries.Add(new("SkyFortressLab.mod",Path.Combine(folder,"SkyFortressLab.mod")));
         var db = GameDatabase.Load(order);
+        var lists=Meitou.Data.Fcs.FcsReader.ReadFile(Path.Combine(folder,"SkyFortressLab.mod")).Records
+            .Where(r=>r.References.ContainsKey("enable buildings"))
+            .Select(r=>r.References["enable buildings"].Select(x=>x.TargetStringId)
+                .Where(id=>id.EndsWith("-SkyFortressLab.mod",StringComparison.Ordinal)).ToHashSet())
+            .Where(s=>s.Contains(ShipTown.Hull)).ToArray();
+        Check(lists.Length==2 && lists[0].SetEquals(lists[1]),"ship start lists");
+        var unlocked=lists[0];
+        var menu=new Meitou.Game.Building.BuildMenu(unlocked.Select(id=>BuildingBuildData.From(db.Find(id)!,db)).ToArray());
+        var categories=menu.Categories(unlocked);
+        Check(categories.Count==5 && unlocked.Count==25+SpanKit.All.Length && !unlocked.Contains(ShipTown.Winch) &&
+            !HighDeck.Legacy.Any(k=>unlocked.Contains(k.Id)),"unexpected ship catalog");
+        foreach(var (name,count) in new[]{("舰体",4),("甲板",3),("机舱",3),("高架",13+SpanKit.All.Length),("防御",2)})
+        {
+            string label="浮空堡垒·"+name;
+            Check(categories.Contains(label) && menu.Groups(label,unlocked).Sum(g=>g.Members.Count)==count,label);
+        }
+        var high=menu.Groups("浮空堡垒·高架",unlocked);
+        Check(high.Count==14 && high.Single(g=>g.Members.Count==SpanKit.All.Length).Members.All(m=>HighDeck.TypeOf(m.Id)?.Link==true),
+            "extension spans must share a single group");
+        Console.WriteLine("PASS native ship build menu, five categories, one bridge group with all spans on both starts");
         var resources=OgreScriptResources.ForInstall(GameInstall.Open(gameDir),order);
         resources.AddModFolder(folder);
         var library=OgreMaterialLibrary.Load(resources);
@@ -79,6 +99,12 @@ static class PackageChecks
                 part.GetReferences("material").Single().TargetStringId=="1997-gamedata.base","rotor material");
             using var mesh=OgreMeshReader.ReadFile(Path.Combine(gameDir,"data","buildings","windmill",name+".mesh"));
             Check(mesh.SubMeshes.Count>0,"missing rotor");
+            if (key==Rig.Blades)
+            {
+                float radius=mesh.SubMeshes.SelectMany(sub=>(sub.VertexData??mesh.SharedVertexData)!.ReadPositions()!)
+                    .Max(p=>new Vector2(p.X,p.Y).Length())*1.12f;
+                Check(radius<127,"rotor clearance assumes a radius below 127");
+            }
         }
         var atlas=db.Find("1997-gamedata.base")!;
         foreach(string field in new[]{"texture map","normal map"})
@@ -193,10 +219,14 @@ static class PackageChecks
         DeckDefence.Install(access);
         CabinDrawing.Install(access);
         DeckGunnery.Install(access);
+        Flight.InstallBeds(access);
         DeckArmour.Install(access);
         try
         {
+            if (Environment.GetEnvironmentVariable("SKYFORTRESS_SCALE")=="1") ScaleChecks.Run(db,GameInstall.Open(gameDir));
+            BedChecks.Run(db,GameInstall.Open(gameDir));
             WaterChecks.Run(db);
+            FarmClimateChecks.Run(db,GameInstall.Open(gameDir));
             HoldChecks.Crew(db);
             TownChecks.Run(db,GameInstall.Open(gameDir));
             BaseChecks.Run(db);

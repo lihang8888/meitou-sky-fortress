@@ -176,7 +176,9 @@ static class WaterChecks
         Check(flight.Piped(near.Id) && !flight.Piped(far.Id),"water haul scope");
         var fetcher=new CharacterCold{IsPlayer=true,Faction=1,Inventory=new Inventory(10,10)};
         var nearest=typeof(ProductionSystem).GetMethod("NearestSource",BindingFlags.Instance|BindingFlags.NonPublic)!;
-        object? Fetch(BuildSite site)=>nearest.Invoke(prod,[w,site,ShipTown.WaterItem,fetcher,null]);
+        // Meitou 0.61 adds an optional "claimed" flag after overrideReach.
+        var optional=nearest.GetParameters().Skip(5).Select(p=>p.DefaultValue).ToArray();
+        object? Fetch(BuildSite site)=>nearest.Invoke(prod,[w,site,ShipTown.WaterItem,fetcher,null,..optional]);
         Check(Fetch(near)==null && Fetch(far)!=null,"native water fetch filtering");
         Console.WriteLine("PASS native source finder suppresses covered water trips only");
         Tick(5);

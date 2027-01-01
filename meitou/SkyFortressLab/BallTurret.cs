@@ -23,8 +23,17 @@ internal static class BallTurret
 
     internal static void Install(HarmonyLib.Harmony harmony)
     {
-        harmony.Patch(typeof(TurretRig).GetMethod(nameof(TurretRig.Turn))!,
-            prefix:new HarmonyLib.HarmonyMethod(typeof(BallTurret),nameof(Traverse)));
+        // 0.59 also calls Turn directly with a full mount orientation.
+        var methods=typeof(TurretRig).GetMethods().Where(m=>m.Name==nameof(TurretRig.Turn) &&
+            m.ReturnType==typeof(float) && m.GetParameters().Select(p=>p.ParameterType).ToArray() is
+            [var parts,var angles,var position,var orientation,var scale,var aim,var step] &&
+            parts==typeof(IReadOnlyList<TurretPart>) && angles==typeof(float[]) && position==typeof(Vector3) &&
+            (orientation==typeof(float) || orientation==typeof(Quaternion)) && scale==typeof(float) &&
+            aim==typeof(Vector3) && step==typeof(float)).ToArray();
+        if (methods.Length==0) throw new MissingMethodException("TurretRig.Turn");
+        foreach (var method in methods)
+            harmony.Patch(method,prefix:new HarmonyLib.HarmonyMethod(typeof(BallTurret),
+                method.GetParameters()[3].ParameterType==typeof(float) ? nameof(Traverse) : nameof(Orient)));
     }
 
     // Only our concentric pair of joints supports these two equivalent
@@ -32,9 +41,12 @@ internal static class BallTurret
     // steady time, obstruction, spread and the final projectile.
     static bool Traverse(IReadOnlyList<TurretPart> parts,float[] angles,Vector3 position,
         float yaw,float scale,Vector3 aim,float step,ref float __result)
+        =>Orient(parts,angles,position,Quaternion.CreateFromAxisAngle(Vector3.UnitY,yaw),scale,aim,step,ref __result);
+
+    static bool Orient(IReadOnlyList<TurretPart> parts,float[] angles,Vector3 position,
+        Quaternion rotation,float scale,Vector3 aim,float step,ref float __result)
     {
         if (parts.Count!=2 || parts[0].Id is not (Ring or WingRing) || parts[1].Id!=Globe) return true;
-        var rotation=Quaternion.CreateFromAxisAngle(Vector3.UnitY,yaw);
         var to=Vector3.Transform(aim-position,Quaternion.Conjugate(rotation))-parts[0].Offset*scale;
         __result=Track(angles,to,step);
         return false;
